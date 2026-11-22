@@ -847,9 +847,9 @@ void CPlaceboRendererGL::RenderUpdate(int index, int index2, bool clear, unsigne
   if (index2 >= 0)
   {
     m_iYUVRenderBuffer = index;
+    m_renderAlpha = alpha / 2;
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-
     Render(flags, m_iYUVRenderBuffer);
   }
 
@@ -1869,23 +1869,26 @@ void CPlaceboRendererGL::RenderPlacebo(int index, int field)
     // Wrap GL textures as pl_tex
     pl_tex y_tex = nullptr, u_tex = nullptr, v_tex = nullptr;
 
+    // Only FIELD_FULL is ever uploaded with picture data. The field slots are
+    // unused here: libplacebo reconstructs the requested field from the weaved
+    // frame via frame.field / PL_DEINTERLACE_BOB.
     if (IsSemiPlanarFormat(m_format))
     {
       // NV12/P010: Y + interleaved UV
-      y_tex = WrapGLTexture(buf.fields[fieldIdx][0]);
-      u_tex = WrapGLTexture(buf.fields[fieldIdx][1]);
+      y_tex = WrapGLTexture(buf.fields[FIELD_FULL][0]);
+      u_tex = WrapGLTexture(buf.fields[FIELD_FULL][1]);
     }
     else if (m_format == AV_PIX_FMT_YUYV422 || m_format == AV_PIX_FMT_UYVY422)
     {
       // Packed YUV - treat as single texture with 2 components (Y + UV packed)
-      y_tex = WrapGLTexture(buf.fields[fieldIdx][0]);
+      y_tex = WrapGLTexture(buf.fields[FIELD_FULL][0]);
     }
     else
     {
       // Planar YUV: Y + U + V
-      y_tex = WrapGLTexture(buf.fields[fieldIdx][0]);
-      u_tex = WrapGLTexture(buf.fields[fieldIdx][1]);
-      v_tex = WrapGLTexture(buf.fields[fieldIdx][2]);
+      y_tex = WrapGLTexture(buf.fields[FIELD_FULL][0]);
+      u_tex = WrapGLTexture(buf.fields[FIELD_FULL][1]);
+      v_tex = WrapGLTexture(buf.fields[FIELD_FULL][2]);
     }
 
     if (!y_tex)
@@ -2008,7 +2011,20 @@ void CPlaceboRendererGL::RenderPlacebo(int index, int field)
 
     frame.repr = repr;
     frame.color = csp;
-    frame.field = PL_FIELD_NONE;
+    if (field == FIELD_TOP)
+    {
+      frame.field = PL_FIELD_TOP;
+      frame.first_field = PL_FIELD_TOP;
+    }
+    else if (field == FIELD_BOT)
+    {
+      frame.field = PL_FIELD_BOTTOM;
+      frame.first_field = PL_FIELD_TOP;
+    }
+    else
+    {
+      frame.field = PL_FIELD_NONE;
+    }
 
     // Render into the offscreen target, which is composited onto the
     // backbuffer below.
@@ -2039,6 +2055,24 @@ void CPlaceboRendererGL::RenderPlacebo(int index, int field)
 
     pl_render_params render_params = pl_render_default_params;
     render_params.border = PL_CLEAR_SKIP;
+
+    // CRenderManager asks for a single field for the render bob and blend
+    // methods. Reconstruct the missing lines of exactly that field.
+    pl_deinterlace_params deintParams = pl_deinterlace_default_params;
+    deintParams.algo = PL_DEINTERLACE_BOB;
+    if (field != FIELD_FULL)
+      render_params.deinterlace_params = &deintParams;
+
+    // Apply the alpha CRenderManager passed for this pass as the output alpha.
+    // Keep libplacebo from premultiplying or compositing against the
+    // background: GL is the only place that should apply alpha, matching
+    // CLinuxRendererGL's shader alpha + glBlendFunc behaviour.
+    if (m_renderAlpha < 255)
+    {
+      render_params.transparency = 1.0f - m_renderAlpha / 255.0f;
+      render_params.background = PL_CLEAR_SKIP;
+      render_params.blend_params = &pl_alpha_overlay;
+    }
 
     // Dithering
     pl_dither_params ditherParams = {};
