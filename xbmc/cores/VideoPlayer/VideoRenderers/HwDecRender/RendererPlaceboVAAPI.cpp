@@ -233,7 +233,6 @@ bool CRendererPlaceboVAAPI::UploadTexture(int index)
       BindPbo(m_buffers[index]);
     }
     CalculateTextureSourceRects(index, 3);
-    m_renderDirty = true;
     return UploadNV12Texture(index);
   }
 
@@ -246,11 +245,6 @@ bool CRendererPlaceboVAAPI::UploadTexture(int index)
 
   const GLuint ids[2] = {m_vaapiTextures[index]->GetTextureY(),
                          m_vaapiTextures[index]->GetTextureVU()};
-
-  // Wrappers cache the texture id they were created for; the pool rotates
-  // textures with the surfaces, so drop them whenever the ids change.
-  if (planes[0].id != ids[0] || planes[1].id != ids[1])
-    DestroyWrappedTextures(buf);
 
   auto size = m_vaapiTextures[index]->GetTextureSize();
   planes[0].texwidth  = size.Width();
@@ -291,7 +285,6 @@ bool CRendererPlaceboVAAPI::UploadTexture(int index)
   planes[2].internalFormat = planes[1].internalFormat;
 
   CalculateTextureSourceRects(index, 3);
-  m_renderDirty = true;
   return true;
 }
 

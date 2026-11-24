@@ -79,6 +79,7 @@ protected:
     unsigned pixpertex_x;
     unsigned pixpertex_y;
     pl_tex wrapped; // cached libplacebo wrapper for `id`
+    GLuint wrappedId;
   };
 
   struct CPictureBuffer

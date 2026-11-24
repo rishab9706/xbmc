@@ -1184,6 +1184,7 @@ void CPlaceboRendererGL::DeleteTexture(int index)
     DeletePackedYUVTexture(index);
   else
     DeletePlanarYUVTexture(index);
+  DestroyWrappedTextures(m_buffers[index]);
 }
 
 bool CPlaceboRendererGL::CreateTexture(int index)
@@ -1377,7 +1378,10 @@ void CPlaceboRendererGL::DestroyWrappedTextures(CPictureBuffer& buf)
     for (int i = 0; i < YuvImage::MAX_PLANES; i++)
     {
       if (buf.fields[f][i].wrapped && m_gpu)
+      {
         pl_tex_destroy(m_gpu, &buf.fields[f][i].wrapped);
+        buf.fields[f][i].wrappedId = 0;
+      }
     }
   }
 }
@@ -2218,7 +2222,7 @@ pl_tex CPlaceboRendererGL::WrapGLTexture(CYuvPlane& plane)
   if (!plane.id)
     return nullptr;
 
-  if (plane.wrapped)
+  if (plane.wrapped && plane.wrappedId == plane.id)
     return plane.wrapped;
 
   pl_opengl_wrap_params params{};
@@ -2234,6 +2238,7 @@ pl_tex CPlaceboRendererGL::WrapGLTexture(CYuvPlane& plane)
     CLog::Log(LOGERROR, "PlaceboRendererGL: Failed to wrap texture {} (w={}, h={}, fmt={})",
               plane.id, plane.texwidth, plane.texheight, plane.internalFormat);
   }
+  plane.wrappedId = plane.id;
 
   return plane.wrapped;
 }
