@@ -93,6 +93,7 @@ protected:
 
     CVideoBuffer *videoBuffer;
     bool loaded;
+    double pts;
 
     AVColorPrimaries m_srcPrimaries;
     AVColorSpace m_srcColSpace;
@@ -112,7 +113,7 @@ protected:
   };
 
   bool Render(unsigned int flags, int renderBuffer);
-  void RenderPlacebo(int renderBuffer, int field);
+  bool RenderPlacebo(int renderBuffer, int field);
   void ClearBackBuffer();
   void ClearBackBufferQuad();
   void DrawBlackBars();
@@ -194,6 +195,8 @@ protected:
   bool m_streamIsHDR{false};
   bool m_passthroughHDR = false;
   bool m_hdrFboActive{false};
+  double m_pts = 0.0;
+  bool m_newFrame = false;
 
   // Placebo Objects
   pl_opengl m_opengl = NULL;

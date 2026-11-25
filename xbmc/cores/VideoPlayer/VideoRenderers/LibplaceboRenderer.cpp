@@ -52,6 +52,21 @@ bool IsSemiPlanarFormat(AVPixelFormat format)
          format == AV_PIX_FMT_P012 || format == AV_PIX_FMT_P016;
 }
 
+void BlitTarget(GLuint fbo, CRect& srcRect, CRect& dstRect)
+{
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+
+  glBlitFramebuffer(srcRect.x1, srcRect.y1,
+                    srcRect.x2, srcRect.y2,
+                    dstRect.x1, dstRect.y1,
+                    dstRect.x2, dstRect.y2,
+                    GL_COLOR_BUFFER_BIT, GL_LINEAR);
+
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+}
+
 /* libplacebo never removes stale cache files, so enforce the size limit here by
  * deleting the least recently written entries. */
 void PruneCacheDirectory(const std::string& dir, int64_t maxSize)
@@ -393,7 +408,6 @@ void CPlaceboRendererGL::CheckIccParams()
     }
     m_iccPath.clear();
     m_iccLutSize = 0;
-    m_renderDirty = true;
     return;
   }
 
@@ -614,6 +628,7 @@ void CPlaceboRendererGL::AddVideoPicture(const VideoPicture &picture, int index)
   buf.m_srcColTransfer = picture.color_transfer;
   buf.m_srcFullRange = picture.color_range == 1;
   buf.m_srcBits = picture.colorBits;
+  buf.pts = picture.pts;
 
   buf.hasDisplayMetadata = picture.hasDisplayMetadata;
   buf.displayMetadata = picture.displayMetadata;
@@ -623,6 +638,8 @@ void CPlaceboRendererGL::AddVideoPicture(const VideoPicture &picture, int index)
   buf.hasDynamicMetadata = picture.hasDynamicMetadata;
   buf.dynamicMetadata = picture.dynamicMetadata;
   buf.doviMetadata = picture.doviMetadata;
+
+  m_newFrame = true;
 }
 
 void CPlaceboRendererGL::ReleaseBuffer(int idx)
@@ -1118,7 +1135,8 @@ bool CPlaceboRendererGL::Render(unsigned int flags, int renderBuffer)
     return false;
   }
 
-  RenderPlacebo(renderBuffer, m_currentField);
+  if (!RenderPlacebo(renderBuffer, m_currentField))
+    return false;
   AfterRenderHook(renderBuffer);
   return true;
 }
@@ -1841,18 +1859,29 @@ void CPlaceboRendererGL::UnBindPbo(CPictureBuffer& buff)
 // Libplacebo rendering
 //********************************************************************************************************
 
-void CPlaceboRendererGL::RenderPlacebo(int index, int field)
+bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
 {
   if (!m_renderer || !m_opengl || !m_gpu)
-    return;
+    return false;
 
   const int width = static_cast<int>(std::lround(m_destRect.Width()));
   const int height = static_cast<int>(std::lround(m_destRect.Height()));
   if (width <= 0 || height <= 0)
-    return;
+    return false;
+
+  CRect srcRect = {};
+  srcRect.x1 = std::round(m_sourceRect.x1);
+  srcRect.y1 = std::round(m_sourceRect.y1);
+  srcRect.x2 = std::round(m_sourceRect.x2);
+  srcRect.y2 = std::round(m_sourceRect.y2);
+
+  CRect dstRect = {};
+  dstRect.x1 = std::round(m_destRect.x1);
+  dstRect.y1 = std::round(m_destRect.y1);
+  dstRect.x2 = std::round(m_destRect.x2);
+  dstRect.y2 = std::round(m_destRect.y2);
 
   CPictureBuffer& buf = m_buffers[index];
-  const int fieldIdx = (field == FIELD_FULL) ? FIELD_FULL : field;
 
   CheckVideoParameters(index);
   CheckIccParams();
@@ -1860,13 +1889,11 @@ void CPlaceboRendererGL::RenderPlacebo(int index, int field)
   CGLStateGuard stateGuard;
 
   if (!EnsureRenderTarget())
-    return;
+    return false;
 
   // The expensive libplacebo passes only need to run when the frame or the
   // geometry changes; repeated vsyncs just re-composite the cached result.
-  const bool needsRender =
-      m_renderDirty || m_lastRenderedBuffer != index || m_lastRenderedField != fieldIdx ||
-      m_lastRenderDest != m_destRect;
+  const bool needsRender = m_newFrame || m_renderDirty;
 
   if (needsRender)
   {
@@ -1898,14 +1925,14 @@ void CPlaceboRendererGL::RenderPlacebo(int index, int field)
     if (!y_tex)
     {
       CLog::Log(LOGERROR, "PlaceboRendererGL: Failed to wrap Y plane texture");
-      return;
+      return false;
     }
 
     // Set up source frame. The crop is relative to the luma plane and is
     // mapped directly onto the target, so it must describe the visible part of
     // the source instead of the whole texture.
     pl_frame frame = {};
-    frame.crop = {m_sourceRect.x1, m_sourceRect.y1, m_sourceRect.x2, m_sourceRect.y2};
+    frame.crop = {srcRect.x1, srcRect.y1, srcRect.x2, srcRect.y2};
 
     if (IsSemiPlanarFormat(m_format))
     {
@@ -2041,8 +2068,8 @@ void CPlaceboRendererGL::RenderPlacebo(int index, int field)
     target_frame.planes[0].component_mapping[1] = PL_CHANNEL_G;
     target_frame.planes[0].component_mapping[2] = PL_CHANNEL_B;
 
-    target_frame.crop = {m_destRect.x1, m_destRect.y1, 
-                         m_destRect.x2, m_destRect.y2};
+    target_frame.crop = {dstRect.x1, dstRect.y1, 
+                         dstRect.x2, dstRect.y2};
 
     target_frame.icc = m_iccProfile;
 
@@ -2155,7 +2182,7 @@ void CPlaceboRendererGL::RenderPlacebo(int index, int field)
     }
     if (m_passthroughHDR)
     {
-      target_csp = csp;
+      target_frame.color = csp;
     }
 
     // Contrast Recovery
@@ -2167,30 +2194,31 @@ void CPlaceboRendererGL::RenderPlacebo(int index, int field)
     if (!pl_render_image(m_renderer, &frame, &target_frame, &render_params))
     {
       CLog::Log(LOGERROR, "PlaceboRendererGL: Failed to render frame");
-      return;
+      return false;
     }
-
-    m_renderDirty = false;
-    m_lastRenderedBuffer = index;
-    m_lastRenderedField = fieldIdx;
-    m_lastRenderDest = m_destRect;
   }
+
+  m_renderDirty = false;
+  m_newFrame = false;
+
+  CRect blitRect;
+  blitRect.x1 = dstRect.x1;
+  blitRect.x2 = dstRect.x2;
+  blitRect.y1 = m_targetHeight - dstRect.y2;
+  blitRect.y2 = m_targetHeight - dstRect.y1;
+  BlitTarget(m_targetFbo.FBO(), blitRect, blitRect);
+
+  return true;
 }
 
 bool CPlaceboRendererGL::EnsureRenderTarget()
 {
-  GLint currentFbo = 0;
-  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &currentFbo);
+  const int targetWidth = m_viewRect.Width();
+  const int targetHeight = m_viewRect.Height();
 
-  GLint viewport[4];
-  glGetIntegerv(GL_VIEWPORT, viewport);
-
-  const int backbufferWidth = viewport[2];
-  const int backbufferHeight = viewport[3];
-
-  if (m_targetTex &&
-      m_targetWidth == backbufferWidth &&
-      m_targetHeight == backbufferHeight)
+  if (m_targetFbo.IsValid() &&
+      m_targetWidth == targetWidth &&
+      m_targetHeight == targetHeight)
   {
     return true;
   }
@@ -2198,10 +2226,25 @@ bool CPlaceboRendererGL::EnsureRenderTarget()
   if (m_targetTex)
     pl_tex_destroy(m_gpu, &m_targetTex);
 
+  if (!m_targetFbo.Initialize())
+  {
+    CLog::Log(LOGERROR, "GL: Error initializing FBO");
+    return false;
+  }
+
+  GLenum internalFormat = m_passthroughHDR ? GL_RGB10_A2 : GL_RGBA8;
+  if (!m_targetFbo.CreateAndBindToTexture(GL_TEXTURE_2D, targetWidth, targetHeight,
+                                        internalFormat, GL_UNSIGNED_BYTE, GL_NEAREST))
+  {
+    CLog::Log(LOGERROR, "GL: Error creating texture and binding to FBO");
+    return false;
+  }
+
   pl_opengl_wrap_params params = {};
-  params.framebuffer = currentFbo;
-  params.width = backbufferWidth;
-  params.height = backbufferHeight;
+  params.framebuffer = m_targetFbo.FBO();
+  params.width = targetWidth;
+  params.height = targetHeight;
+  params.iformat = internalFormat;
 
   m_targetTex = pl_opengl_wrap(m_gpu, &params);
   if (!m_targetTex)
@@ -2210,8 +2253,8 @@ bool CPlaceboRendererGL::EnsureRenderTarget()
     return false;
   }
 
-  m_targetWidth = backbufferWidth;
-  m_targetHeight = backbufferHeight;
+  m_targetWidth = targetWidth;
+  m_targetHeight = targetHeight;
 
   m_renderDirty = true;
   return true;
