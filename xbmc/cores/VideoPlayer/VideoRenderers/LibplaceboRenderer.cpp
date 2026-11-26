@@ -1238,6 +1238,8 @@ GLint CPlaceboRendererGL::GetInternalFormat(GLint format, int bpp)
       else
         return GL_LUMINANCE16;
     }
+    if (format == GL_RG)
+      return GL_RG16;
   }
   else
   {
@@ -1248,6 +1250,8 @@ GLint CPlaceboRendererGL::GetInternalFormat(GLint format, int bpp)
       else
         return GL_LUMINANCE;
     }
+    if (format == GL_RG)
+      return GL_RG8;
   }
 
   return format;
@@ -1406,97 +1410,149 @@ void CPlaceboRendererGL::DestroyWrappedTextures(CPictureBuffer& buf)
 
 void CPlaceboRendererGL::DeletePlanarYUVTexture(int index)
 {
-  CPictureBuffer &buf = m_buffers[index];
   YuvImage &im = m_buffers[index].image;
   GLuint *pbo = m_buffers[index].pbo;
 
-  DestroyWrappedTextures(buf);
+  if (m_buffers[index].fields[FIELD_FULL][0].id == 0)
+    return;
 
-  for (int i = 0; i < 3; i++)
+  /* finish up all textures, and delete them */
+  for(int f = 0;f<MAX_FIELDS;f++)
   {
-    if (buf.fields[FIELD_FULL][i].id)
+    for(int p = 0;p<YuvImage::MAX_PLANES;p++)
     {
-      glDeleteTextures(1, &buf.fields[FIELD_FULL][i].id);
-      buf.fields[FIELD_FULL][i].id = 0;
+      if (m_buffers[index].fields[f][p].id)
+      {
+        if (glIsTexture(m_buffers[index].fields[f][p].id))
+          glDeleteTextures(1, &m_buffers[index].fields[f][p].id);
+        m_buffers[index].fields[f][p].id = 0;
+      }
     }
-    if (pbo[i])
+  }
+
+  for(int p = 0;p<YuvImage::MAX_PLANES;p++)
+  {
+    if (pbo[p])
     {
-      glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo[i]);
-      glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
-      glDeleteBuffers(1, &pbo[i]);
-      pbo[i] = 0;
+      if (im.plane[p])
+      {
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo[p]);
+        glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
+        im.plane[p] = NULL;
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+      }
+      glDeleteBuffers(1, pbo + p);
+      pbo[p] = 0;
     }
-    if (im.plane[i] && !m_pboUsed)
+    else
     {
-      delete[] im.plane[i];
-      im.plane[i] = nullptr;
+      if (im.plane[p])
+      {
+        delete[] im.plane[p];
+        im.plane[p] = NULL;
+      }
     }
   }
 }
 
-bool CPlaceboRendererGL::UploadPlanarYUVTexture(int index)
+bool CPlaceboRendererGL::UploadPlanarYUVTexture(int source)
 {
-  CPictureBuffer &buf = m_buffers[index];
-  YuvImage &im = m_buffers[index].image;
+  CPictureBuffer& buf = m_buffers[source];
+  YuvImage* im = &buf.image;
 
-  for (int i = 0; i < 3; i++)
+  bool deinterlacing;
+  if (m_currentField == FIELD_FULL)
+    deinterlacing = false;
+  else
+    deinterlacing = true;
+
+  VerifyGLState();
+
+  glPixelStorei(GL_UNPACK_ALIGNMENT,1);
+
+  if (deinterlacing)
   {
-    if (buf.fields[FIELD_FULL][i].id)
-    {
-      if (buf.fields[FIELD_FULL][i].pbo)
-        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, buf.fields[FIELD_FULL][i].pbo);
+    // Load Even Y Field
+    LoadPlane(buf.fields[FIELD_TOP][0] , GL_RED,
+              im->width, im->height >> 1,
+              im->stride[0]*2, im->bpp, im->plane[0] );
 
-      GLenum format = GL_RED;
-      GLenum type = (buf.m_srcTextureBits > 8) ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE;
+    //load Odd Y Field
+    LoadPlane(buf.fields[FIELD_BOT][0], GL_RED,
+              im->width, im->height >> 1,
+              im->stride[0]*2, im->bpp, im->plane[0] + im->stride[0]);
 
-      int w = (i == 0) ? im.width : (im.width >> im.cshift_x);
-      int h = (i == 0) ? im.height : (im.height >> im.cshift_y);
+    // Load Even U & V Fields
+    LoadPlane(buf.fields[FIELD_TOP][1], GL_RED,
+              im->width >> im->cshift_x, im->height >> (im->cshift_y + 1),
+              im->stride[1]*2, im->bpp, im->plane[1]);
 
-      glPixelStorei(GL_UNPACK_ROW_LENGTH, im.stride[i] / im.bpp);
-      glBindTexture(m_textureTarget, buf.fields[FIELD_FULL][i].id);
-      glTexSubImage2D(m_textureTarget, 0, 0, 0, w, h, format, type, im.plane[i]);
+    LoadPlane(buf.fields[FIELD_TOP][2], GL_RED,
+              im->width >> im->cshift_x, im->height >> (im->cshift_y + 1),
+              im->stride[2]*2, im->bpp, im->plane[2]);
 
-      /* check if we need to load any border pixels */
-      if (h < static_cast<int>(buf.fields[FIELD_FULL][i].texheight))
-        glTexSubImage2D(m_textureTarget, 0, 0, h, w, 1, format, type,
-                       (unsigned char*)im.plane[i] + im.stride[i] * (h-1));
+    // Load Odd U & V Fields
+    LoadPlane(buf.fields[FIELD_BOT][1], GL_RED,
+              im->width >> im->cshift_x, im->height >> (im->cshift_y + 1),
+              im->stride[1]*2, im->bpp, im->plane[1] + im->stride[1]);
 
-      if (w < static_cast<int>(buf.fields[FIELD_FULL][i].texwidth))
-        glTexSubImage2D(m_textureTarget, 0, w, 0, 1, h, format, type,
-                       (unsigned char*)im.plane[i] + im.bpp * (w-1));
-
-      glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-      glBindTexture(m_textureTarget, 0);
-
-      if (buf.fields[FIELD_FULL][i].pbo)
-        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-    }
+    LoadPlane(buf.fields[FIELD_BOT][2], GL_RED,
+              im->width >> im->cshift_x, im->height >> (im->cshift_y + 1),
+              im->stride[2]*2, im->bpp, im->plane[2] + im->stride[2]);
   }
+  else
+  {
+    //Load Y plane
+    LoadPlane(buf.fields[FIELD_FULL][0], GL_RED,
+              im->width, im->height,
+              im->stride[0], im->bpp, im->plane[0]);
+
+    //load U plane
+    LoadPlane(buf.fields[FIELD_FULL][1], GL_RED,
+              im->width >> im->cshift_x, im->height >> im->cshift_y,
+              im->stride[1], im->bpp, im->plane[1]);
+
+    //load V plane
+    LoadPlane(buf.fields[FIELD_FULL][2], GL_RED,
+              im->width >> im->cshift_x, im->height >> im->cshift_y,
+              im->stride[2], im->bpp, im->plane[2]);
+  }
+
+  VerifyGLState();
 
   return true;
 }
 
 bool CPlaceboRendererGL::CreateNV12Texture(int index)
 {
-  CPictureBuffer &buf = m_buffers[index];
-  YuvImage &im = m_buffers[index].image;
-  GLuint *pbo = m_buffers[index].pbo;
+  // since we also want the field textures, pitch must be texture aligned
+  CPictureBuffer& buf = m_buffers[index];
+  YuvImage &im = buf.image;
+  GLuint *pbo = buf.pbo;
 
+  // Delete any old texture
   DeleteNV12Texture(index);
 
   im.height = m_sourceHeight;
-  im.width = m_sourceWidth;
-  const AVPixFmtDescriptor* desc = av_pix_fmt_desc_get(m_format);
-  im.cshift_x = desc ? desc->log2_chroma_w : 1;
-  im.cshift_y = desc ? desc->log2_chroma_h : 1;
-  buf.m_srcTextureBits = desc ? desc->comp[0].depth : 8;
-  im.bpp = (buf.m_srcTextureBits > 8) ? 2 : 1;
+  im.width  = m_sourceWidth;
+  im.cshift_x = 1;
+  im.cshift_y = 1;
+  im.bpp = 1;
 
-  im.stride[0] = im.bpp * im.width;
-  im.stride[1] = im.bpp * (im.width >> im.cshift_x);
+  im.stride[0] = im.width;
+  im.stride[1] = im.width;
+  im.stride[2] = 0;
 
+  im.plane[0] = NULL;
+  im.plane[1] = NULL;
+  im.plane[2] = NULL;
+
+  // Y plane
   im.planesize[0] = im.stride[0] * im.height;
-  im.planesize[1] = im.stride[1] * (im.height >> im.cshift_y);
+  // packed UV plane
+  im.planesize[1] = im.stride[1] * im.height / 2;
+  // third plane is not used
+  im.planesize[2] = 0;
 
   bool pboSetup = false;
   if (m_pboUsed)
@@ -1511,7 +1567,7 @@ bool CPlaceboRendererGL::CreateNV12Texture(int index)
       void* pboPtr = glMapBuffer(GL_PIXEL_UNPACK_BUFFER, GL_WRITE_ONLY);
       if (pboPtr)
       {
-        im.plane[i] = (uint8_t*) pboPtr + PBO_OFFSET;
+        im.plane[i] = (uint8_t*)pboPtr + PBO_OFFSET;
         memset(im.plane[i], 0, im.planesize[i]);
       }
       else
@@ -1542,169 +1598,206 @@ bool CPlaceboRendererGL::CreateNV12Texture(int index)
       im.plane[i] = new uint8_t[im.planesize[i]];
   }
 
-  // Create GL textures for Y and UV planes
-  // Y plane
-  glGenTextures(1, &buf.fields[FIELD_FULL][0].id);
-  glBindTexture(m_textureTarget, buf.fields[FIELD_FULL][0].id);
-  glTexParameteri(m_textureTarget, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-  glTexParameteri(m_textureTarget, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-  glTexParameteri(m_textureTarget, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-  glTexParameteri(m_textureTarget, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  for(int f = 0;f<MAX_FIELDS;f++)
+  {
+    for(int p = 0;p<2;p++)
+    {
+      if (!glIsTexture(buf.fields[f][p].id))
+      {
+        glGenTextures(1, &buf.fields[f][p].id);
+        VerifyGLState();
+      }
+      buf.fields[f][p].pbo = pbo[p];
+    }
+    buf.fields[f][2].id = buf.fields[f][1].id;
+  }
 
-  GLenum internalFormatY = (buf.m_srcTextureBits > 8) ? GL_R16 : GL_R8;
-  GLenum formatY = GL_RED;
-  GLenum type = (buf.m_srcTextureBits > 8) ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE;
+  // YUV
+  for (int f = FIELD_FULL; f<=FIELD_BOT ; f++)
+  {
+    int fieldshift = (f==FIELD_FULL) ? 0 : 1;
+    CYuvPlane (&planes)[YuvImage::MAX_PLANES] = buf.fields[f];
 
-  glTexImage2D(m_textureTarget, 0, internalFormatY, im.width, im.height, 0, formatY, type, nullptr);
+    planes[0].texwidth  = im.width;
+    planes[0].texheight = im.height >> fieldshift;
 
-  // Store texture dimensions and internal format for later use
-  buf.fields[FIELD_FULL][0].texwidth = im.width;
-  buf.fields[FIELD_FULL][0].texheight = im.height;
-  buf.fields[FIELD_FULL][0].internalFormat = internalFormatY;
+    planes[1].texwidth  = planes[0].texwidth  >> im.cshift_x;
+    planes[1].texheight = planes[0].texheight >> im.cshift_y;
+    planes[2].texwidth  = planes[1].texwidth;
+    planes[2].texheight = planes[1].texheight;
 
-  glBindTexture(m_textureTarget, 0);
+    for (int p = 0; p < 3; p++)
+    {
+      planes[p].pixpertex_x = 1;
+      planes[p].pixpertex_y = 1;
+    }
 
-  // UV plane (interleaved)
-  glGenTextures(1, &buf.fields[FIELD_FULL][1].id);
-  glBindTexture(m_textureTarget, buf.fields[FIELD_FULL][1].id);
-  glTexParameteri(m_textureTarget, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-  glTexParameteri(m_textureTarget, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-  glTexParameteri(m_textureTarget, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-  glTexParameteri(m_textureTarget, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    for(int p = 0; p < 2; p++)
+    {
+      CYuvPlane &plane = planes[p];
+      if (plane.texwidth * plane.texheight == 0)
+        continue;
 
-  GLenum internalFormatUV = (buf.m_srcTextureBits > 8) ? GL_RG16 : GL_RG8;
-  GLenum formatUV = GL_RG;
+      glBindTexture(m_textureTarget, plane.id);
+      if (p == 1)
+      {
+        glTexImage2D(m_textureTarget, 0, GL_RG, plane.texwidth, plane.texheight, 0, GL_RG, GL_UNSIGNED_BYTE, NULL);
+        plane.internalFormat = GetInternalFormat(GL_RG, im.bpp);
+      }
+      else
+      {
+        glTexImage2D(m_textureTarget, 0, GL_RED, plane.texwidth, plane.texheight, 0, GL_RED, GL_UNSIGNED_BYTE, NULL);
+        plane.internalFormat = GetInternalFormat(GL_RED, im.bpp);
+      }
 
-  int uv_w = im.width >> im.cshift_x;
-  int uv_h = im.height >> im.cshift_y;
-
-  glTexImage2D(m_textureTarget, 0, internalFormatUV, uv_w, uv_h, 0, formatUV, type, nullptr);
-
-  // Store texture dimensions and internal format for later use
-  buf.fields[FIELD_FULL][1].texwidth = uv_w;
-  buf.fields[FIELD_FULL][1].texheight = uv_h;
-  buf.fields[FIELD_FULL][1].internalFormat = internalFormatUV;
-
-  glBindTexture(m_textureTarget, 0);
+      glTexParameteri(m_textureTarget, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      glTexParameteri(m_textureTarget, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+      glTexParameteri(m_textureTarget, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+      glTexParameteri(m_textureTarget, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+      VerifyGLState();
+    }
+  }
 
   return true;
 }
 
 void CPlaceboRendererGL::DeleteNV12Texture(int index)
 {
-  CPictureBuffer &buf = m_buffers[index];
-  YuvImage &im = m_buffers[index].image;
-  GLuint *pbo = m_buffers[index].pbo;
+  CPictureBuffer& buf = m_buffers[index];
+  YuvImage &im = buf.image;
+  GLuint *pbo = buf.pbo;
 
-  DestroyWrappedTextures(buf);
+  if (buf.fields[FIELD_FULL][0].id == 0)
+    return;
 
-  for (int i = 0; i < 2; i++)
+  // finish up all textures, and delete them
+  for(int f = 0;f<MAX_FIELDS;f++)
   {
-    if (buf.fields[FIELD_FULL][i].id)
+    for(int p = 0;p<2;p++)
     {
-      glDeleteTextures(1, &buf.fields[FIELD_FULL][i].id);
-      buf.fields[FIELD_FULL][i].id = 0;
+      if (buf.fields[f][p].id)
+      {
+        if (glIsTexture(buf.fields[f][p].id))
+        {
+          glDeleteTextures(1, &buf.fields[f][p].id);
+        }
+        buf.fields[f][p].id = 0;
+      }
     }
-    if (pbo[i])
+    buf.fields[f][2].id = 0;
+  }
+
+  for(int p = 0;p<2;p++)
+  {
+    if (pbo[p])
     {
-      glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo[i]);
-      glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
-      glDeleteBuffers(1, &pbo[i]);
-      pbo[i] = 0;
+      if (im.plane[p])
+      {
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo[p]);
+        glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
+        im.plane[p] = NULL;
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+      }
+      glDeleteBuffers(1, pbo + p);
+      pbo[p] = 0;
     }
-    if (im.plane[i] && !m_pboUsed)
+    else
     {
-      delete[] im.plane[i];
-      im.plane[i] = nullptr;
+      if (im.plane[p])
+      {
+        delete[] im.plane[p];
+        im.plane[p] = NULL;
+      }
     }
   }
 }
 
-bool CPlaceboRendererGL::UploadNV12Texture(int index)
+bool CPlaceboRendererGL::UploadNV12Texture(int source)
 {
-  CPictureBuffer &buf = m_buffers[index];
-  YuvImage &im = m_buffers[index].image;
+  CPictureBuffer& buf = m_buffers[source];
+  YuvImage* im = &buf.image;
 
-  // Y plane
-  if (buf.fields[FIELD_FULL][0].id)
+  bool deinterlacing;
+  if (m_currentField == FIELD_FULL)
+    deinterlacing = false;
+  else
+    deinterlacing = true;
+
+  VerifyGLState();
+
+  glPixelStorei(GL_UNPACK_ALIGNMENT, im->bpp);
+
+  if (deinterlacing)
   {
-    if (buf.fields[FIELD_FULL][0].pbo)
-      glBindBuffer(GL_PIXEL_UNPACK_BUFFER, buf.fields[FIELD_FULL][0].pbo);
+    // Load Odd Y field
+    LoadPlane(buf.fields[FIELD_TOP][0] , GL_RED,
+              im->width, im->height >> 1,
+              im->stride[0]*2, im->bpp, im->plane[0]);
 
-    GLenum format = GL_RED;
-    GLenum type = (buf.m_srcTextureBits > 8) ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE;
+    // Load Even Y field
+    LoadPlane(buf.fields[FIELD_BOT][0], GL_RED,
+              im->width, im->height >> 1,
+              im->stride[0]*2, im->bpp, im->plane[0] + im->stride[0]) ;
 
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, im.stride[0] / (im.bpp * (type == GL_UNSIGNED_SHORT ? 2 : 1)));
-    glBindTexture(m_textureTarget, buf.fields[FIELD_FULL][0].id);
-    glTexSubImage2D(m_textureTarget, 0, 0, 0, im.width, im.height, format, type, im.plane[0]);
+    // Load Odd UV Fields
+    LoadPlane(buf.fields[FIELD_TOP][1], GL_RG,
+              im->width >> im->cshift_x, im->height >> (im->cshift_y + 1),
+              im->stride[1]*2, im->bpp, im->plane[1]);
 
-    if (im.height < buf.fields[FIELD_FULL][0].texheight)
-      glTexSubImage2D(m_textureTarget, 0, 0, im.height, im.width, 1, format, type,
-                     (unsigned char*)im.plane[0] + im.stride[0] * (im.height-1));
+    // Load Even UV Fields
+    LoadPlane(buf.fields[FIELD_BOT][1], GL_RG,
+              im->width >> im->cshift_x, im->height >> (im->cshift_y + 1),
+              im->stride[1]*2, im->bpp, im->plane[1] + im->stride[1]);
 
-    if (im.width < buf.fields[FIELD_FULL][0].texwidth)
-      glTexSubImage2D(m_textureTarget, 0, im.width, 0, 1, im.height, format, type,
-                     (unsigned char*)im.plane[0] + im.bpp * (im.width-1));
+  }
+  else
+  {
+    // Load Y plane
+    LoadPlane(buf. fields[FIELD_FULL][0], GL_RED,
+              im->width, im->height,
+              im->stride[0], im->bpp, im->plane[0]);
 
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-    glBindTexture(m_textureTarget, 0);
-
-    if (buf.fields[FIELD_FULL][0].pbo)
-      glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    // Load UV plane
+    LoadPlane(buf.fields[FIELD_FULL][1], GL_RG,
+              im->width >> im->cshift_x, im->height >> im->cshift_y,
+              im->stride[1], im->bpp, im->plane[1]);
   }
 
-  // UV plane
-  if (buf.fields[FIELD_FULL][1].id)
-  {
-    if (buf.fields[FIELD_FULL][1].pbo)
-      glBindBuffer(GL_PIXEL_UNPACK_BUFFER, buf.fields[FIELD_FULL][1].pbo);
-
-    GLenum format = GL_RG;
-    GLenum type = (buf.m_srcTextureBits > 8) ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE;
-
-    int uv_w = im.width >> im.cshift_x;
-    int uv_h = im.height >> im.cshift_y;
-
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, im.stride[1] / (im.bpp * (type == GL_UNSIGNED_SHORT ? 2 : 1) * 2));
-    glBindTexture(m_textureTarget, buf.fields[FIELD_FULL][1].id);
-    glTexSubImage2D(m_textureTarget, 0, 0, 0, uv_w, uv_h, format, type, im.plane[1]);
-
-    if (uv_h < static_cast<int>(buf.fields[FIELD_FULL][1].texheight))
-      glTexSubImage2D(m_textureTarget, 0, 0, uv_h, uv_w, 1, format, type,
-                     (unsigned char*)im.plane[1] + im.stride[1] * (uv_h-1));
-
-    if (uv_w < static_cast<int>(buf.fields[FIELD_FULL][1].texwidth))
-      glTexSubImage2D(m_textureTarget, 0, uv_w, 0, 1, uv_h, format, type,
-                     (unsigned char*)im.plane[1] + im.bpp * 2 * (uv_w-1));
-
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-    glBindTexture(m_textureTarget, 0);
-
-    if (buf.fields[FIELD_FULL][1].pbo)
-      glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-  }
+  VerifyGLState();
 
   return true;
 }
 
 bool CPlaceboRendererGL::CreatePackedYUVTexture(int index)
 {
-  CPictureBuffer &buf = m_buffers[index];
-  YuvImage &im = m_buffers[index].image;
-  GLuint *pbo = m_buffers[index].pbo;
+  // since we also want the field textures, pitch must be texture aligned
+  CPictureBuffer& buf = m_buffers[index];
+  YuvImage &im = buf.image;
+  GLuint *pbo = buf.pbo;
 
+  // Delete any old texture
   DeletePackedYUVTexture(index);
 
   im.height = m_sourceHeight;
-  im.width = m_sourceWidth;
-  const AVPixFmtDescriptor* desc = av_pix_fmt_desc_get(m_format);
-  im.cshift_x = desc ? desc->log2_chroma_w : 1;
-  im.cshift_y = desc ? desc->log2_chroma_h : 1;
-  buf.m_srcTextureBits = desc ? desc->comp[0].depth : 8;
-  im.bpp = (buf.m_srcTextureBits > 8) ? 4 : 2; // packed YUV is 2 bytes per pixel (YUYV) or 4 for 10-bit
+  im.width  = m_sourceWidth;
+  im.cshift_x = 0;
+  im.cshift_y = 0;
+  im.bpp = 1;
 
-  im.stride[0] = im.bpp * im.width;
+  im.stride[0] = im.width * 2;
+  im.stride[1] = 0;
+  im.stride[2] = 0;
+
+  im.plane[0] = NULL;
+  im.plane[1] = NULL;
+  im.plane[2] = NULL;
+
+  // packed YUYV plane
   im.planesize[0] = im.stride[0] * im.height;
+  // second plane is not used
+  im.planesize[1] = 0;
+  // third plane is not used
+  im.planesize[2] = 0;
 
   bool pboSetup = false;
   if (m_pboUsed)
@@ -1717,7 +1810,7 @@ bool CPlaceboRendererGL::CreatePackedYUVTexture(int index)
     void* pboPtr = glMapBuffer(GL_PIXEL_UNPACK_BUFFER, GL_WRITE_ONLY);
     if (pboPtr)
     {
-      im.plane[0] = (uint8_t*) pboPtr + PBO_OFFSET;
+      im.plane[0] = (uint8_t*)pboPtr + PBO_OFFSET;
       memset(im.plane[0], 0, im.planesize[0]);
     }
     else
@@ -1728,7 +1821,7 @@ bool CPlaceboRendererGL::CreatePackedYUVTexture(int index)
 
     if (!pboSetup)
     {
-      glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo[0]);
+      glBindBuffer(GL_PIXEL_UNPACK_BUFFER, *pbo);
       glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
       glDeleteBuffers(1, pbo);
       memset(m_buffers[index].pbo, 0, sizeof(m_buffers[index].pbo));
@@ -1742,88 +1835,137 @@ bool CPlaceboRendererGL::CreatePackedYUVTexture(int index)
     im.plane[0] = new uint8_t[im.planesize[0]];
   }
 
-  // Create GL texture for packed YUV
-  glGenTextures(1, &buf.fields[FIELD_FULL][0].id);
-  glBindTexture(m_textureTarget, buf.fields[FIELD_FULL][0].id);
-  glTexParameteri(m_textureTarget, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-  glTexParameteri(m_textureTarget, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-  glTexParameteri(m_textureTarget, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-  glTexParameteri(m_textureTarget, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  for(int f = 0;f<MAX_FIELDS;f++)
+  {
+    if (!glIsTexture(buf.fields[f][0].id))
+    {
+      glGenTextures(1, &buf.fields[f][0].id);
+      VerifyGLState();
+    }
+    buf.fields[f][0].pbo = pbo[0];
+    buf.fields[f][1].id = buf.fields[f][0].id;
+    buf.fields[f][2].id = buf.fields[f][1].id;
+  }
 
-  GLenum internalFormat = (buf.m_srcTextureBits > 8) ? GL_RGBA16 : GL_RGBA8;
-  GLenum format = GL_RGBA;
-  GLenum type = (buf.m_srcTextureBits > 8) ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE;
+  // YUV
+  for (int f = FIELD_FULL; f<=FIELD_BOT ; f++)
+  {
+    int fieldshift = (f==FIELD_FULL) ? 0 : 1;
+    CYuvPlane (&planes)[YuvImage::MAX_PLANES] = buf.fields[f];
 
-  glTexImage2D(m_textureTarget, 0, internalFormat, im.width, im.height, 0, format, type, nullptr);
+    planes[0].texwidth  = im.width / 2;
+    planes[0].texheight = im.height >> fieldshift;
+    planes[1].texwidth  = planes[0].texwidth;
+    planes[1].texheight = planes[0].texheight;
+    planes[2].texwidth  = planes[1].texwidth;
+    planes[2].texheight = planes[1].texheight;
 
-  // Store texture dimensions and internal format for later use
-  buf.fields[FIELD_FULL][0].texwidth = im.width;
-  buf.fields[FIELD_FULL][0].texheight = im.height;
-  buf.fields[FIELD_FULL][0].internalFormat = internalFormat;
+    for (int p = 0; p < 3; p++)
+    {
+      planes[p].pixpertex_x = 2;
+      planes[p].pixpertex_y = 1;
+    }
 
-  glBindTexture(m_textureTarget, 0);
+    CYuvPlane &plane = planes[0];
+    if (plane.texwidth * plane.texheight == 0)
+      continue;
+
+    glBindTexture(m_textureTarget, plane.id);
+    plane.internalFormat = buf.m_srcTextureBits > 8 ? GL_RGBA8 : GL_RGBA16;
+
+    glTexImage2D(m_textureTarget, 0, GL_RGBA, plane.texwidth, plane.texheight, 0, GL_BGRA, GL_UNSIGNED_BYTE, NULL);
+
+    glTexParameteri(m_textureTarget, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(m_textureTarget, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(m_textureTarget, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(m_textureTarget, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    VerifyGLState();
+  }
 
   return true;
 }
 
 void CPlaceboRendererGL::DeletePackedYUVTexture(int index)
 {
-  CPictureBuffer &buf = m_buffers[index];
-  YuvImage &im = m_buffers[index].image;
-  GLuint *pbo = m_buffers[index].pbo;
+  CPictureBuffer& buf = m_buffers[index];
+  YuvImage &im = buf.image;
+  GLuint *pbo = buf.pbo;
 
-  DestroyWrappedTextures(buf);
+  if (buf.fields[FIELD_FULL][0].id == 0)
+    return;
 
-  if (buf.fields[FIELD_FULL][0].id)
+  // finish up all textures, and delete them
+  for (int f = 0;f<MAX_FIELDS;f++)
   {
-    glDeleteTextures(1, &buf.fields[FIELD_FULL][0].id);
-    buf.fields[FIELD_FULL][0].id = 0;
+    if (buf.fields[f][0].id)
+    {
+      if (glIsTexture(buf.fields[f][0].id))
+      {
+        glDeleteTextures(1, &buf.fields[f][0].id);
+      }
+      buf.fields[f][0].id = 0;
+    }
+    buf.fields[f][1].id = 0;
+    buf.fields[f][2].id = 0;
   }
+
   if (pbo[0])
   {
-    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo[0]);
-    glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
-    glDeleteBuffers(1, &pbo[0]);
+    if (im.plane[0])
+    {
+      glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo[0]);
+      glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
+      im.plane[0] = NULL;
+      glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    }
+    glDeleteBuffers(1, pbo);
     pbo[0] = 0;
   }
-  if (im.plane[0] && !m_pboUsed)
+  else
   {
-    delete[] im.plane[0];
-    im.plane[0] = nullptr;
+    if (im.plane[0])
+    {
+      delete[] im.plane[0];
+      im.plane[0] = NULL;
+    }
   }
 }
 
-bool CPlaceboRendererGL::UploadPackedYUVTexture(int index)
+bool CPlaceboRendererGL::UploadPackedYUVTexture(int source)
 {
-  CPictureBuffer &buf = m_buffers[index];
-  YuvImage &im = m_buffers[index].image;
+  CPictureBuffer& buf = m_buffers[source];
+  YuvImage* im = &buf.image;
 
-  if (buf.fields[FIELD_FULL][0].id)
+  bool deinterlacing;
+  if (m_currentField == FIELD_FULL)
+    deinterlacing = false;
+  else
+    deinterlacing = true;
+
+  VerifyGLState();
+
+  glPixelStorei(GL_UNPACK_ALIGNMENT,1);
+
+  if (deinterlacing)
   {
-    if (buf.fields[FIELD_FULL][0].pbo)
-      glBindBuffer(GL_PIXEL_UNPACK_BUFFER, buf.fields[FIELD_FULL][0].pbo);
+    // Load YUYV fields
+    LoadPlane(buf.fields[FIELD_TOP][0], GL_BGRA,
+              im->width / 2, im->height >> 1,
+              im->stride[0] * 2, im->bpp, im->plane[0]);
 
-    GLenum format = GL_RGBA;
-    GLenum type = (buf.m_srcTextureBits > 8) ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE;
-
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, im.stride[0] / (im.bpp * (type == GL_UNSIGNED_SHORT ? 2 : 1)));
-    glBindTexture(m_textureTarget, buf.fields[FIELD_FULL][0].id);
-    glTexSubImage2D(m_textureTarget, 0, 0, 0, im.width, im.height, format, type, im.plane[0]);
-
-    if (im.height < buf.fields[FIELD_FULL][0].texheight)
-      glTexSubImage2D(m_textureTarget, 0, 0, im.height, im.width, 1, format, type,
-                     (unsigned char*)im.plane[0] + im.stride[0] * (im.height-1));
-
-    if (im.width < buf.fields[FIELD_FULL][0].texwidth)
-      glTexSubImage2D(m_textureTarget, 0, im.width, 0, 1, im.height, format, type,
-                     (unsigned char*)im.plane[0] + im.bpp * (im.width-1));
-
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-    glBindTexture(m_textureTarget, 0);
-
-    if (buf.fields[FIELD_FULL][0].pbo)
-      glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    LoadPlane(buf.fields[FIELD_BOT][0], GL_BGRA,
+              im->width / 2, im->height >> 1,
+              im->stride[0] * 2, im->bpp, im->plane[0] + im->stride[0]);
   }
+  else
+  {
+    // Load YUYV plane
+    LoadPlane(buf.fields[FIELD_FULL][0], GL_BGRA,
+              im->width / 2, im->height,
+              im->stride[0], im->bpp, im->plane[0]);
+  }
+
+  VerifyGLState();
 
   return true;
 }
@@ -1906,20 +2048,20 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
     if (IsSemiPlanarFormat(m_format))
     {
       // NV12/P010: Y + interleaved UV
-      y_tex = WrapGLTexture(buf.fields[FIELD_FULL][0]);
-      u_tex = WrapGLTexture(buf.fields[FIELD_FULL][1]);
+      y_tex = WrapGLTexture(buf.fields[field][0]);
+      u_tex = WrapGLTexture(buf.fields[field][1]);
     }
     else if (m_format == AV_PIX_FMT_YUYV422 || m_format == AV_PIX_FMT_UYVY422)
     {
       // Packed YUV - treat as single texture with 2 components (Y + UV packed)
-      y_tex = WrapGLTexture(buf.fields[FIELD_FULL][0]);
+      y_tex = WrapGLTexture(buf.fields[field][0]);
     }
     else
     {
       // Planar YUV: Y + U + V
-      y_tex = WrapGLTexture(buf.fields[FIELD_FULL][0]);
-      u_tex = WrapGLTexture(buf.fields[FIELD_FULL][1]);
-      v_tex = WrapGLTexture(buf.fields[FIELD_FULL][2]);
+      y_tex = WrapGLTexture(buf.fields[field][0]);
+      u_tex = WrapGLTexture(buf.fields[field][1]);
+      v_tex = WrapGLTexture(buf.fields[field][2]);
     }
 
     if (!y_tex)
@@ -2263,10 +2405,17 @@ bool CPlaceboRendererGL::EnsureRenderTarget()
 pl_tex CPlaceboRendererGL::WrapGLTexture(CYuvPlane& plane)
 {
   if (!plane.id)
+  {
+    if (plane.wrapped)
+      pl_tex_destroy(m_gpu, &plane.wrapped);
     return nullptr;
+  }
 
   if (plane.wrapped && plane.wrappedId == plane.id)
     return plane.wrapped;
+
+  if (plane.wrapped)
+    pl_tex_destroy(m_gpu, &plane.wrapped);
 
   pl_opengl_wrap_params params{};
   params.texture = plane.id;
@@ -2280,6 +2429,7 @@ pl_tex CPlaceboRendererGL::WrapGLTexture(CYuvPlane& plane)
   {
     CLog::Log(LOGERROR, "PlaceboRendererGL: Failed to wrap texture {} (w={}, h={}, fmt={})",
               plane.id, plane.texwidth, plane.texheight, plane.internalFormat);
+    return nullptr;
   }
   plane.wrappedId = plane.id;
 
