@@ -3180,6 +3180,7 @@
               <option label="13481">6</option>
               <option label="13482">7</option>
               <option label="13483">8</option>
+              <option label="13487">10</option>
             </options>
           </constraints>
           <dependencies>
@@ -4654,7 +4655,7 @@
       <group id="2" label="14270">
         <setting id="locale.country" type="string" label="14271" help="36115">
           <level>0</level>
-          <default>USA (12h)</default>
+          <default>US</default>
           <constraints>
             <options>regions</options>
           </constraints>

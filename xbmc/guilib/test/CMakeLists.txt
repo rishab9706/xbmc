@@ -16,6 +16,8 @@ set(SOURCES TestFFmpegImage.cpp
             TestGUIListItemLayout.cpp
             TestGUITextLayout.cpp
             TestGUITexture.cpp
+            TestLibraryGUIInfo.cpp
+            TestGUIWindowAnimations.cpp
             TestGUIWindowOnAction.cpp
             TestSkinMapManager.cpp
 )

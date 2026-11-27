@@ -26,12 +26,13 @@ set(SOURCES Bookmark.cpp
             VideoEmbeddedImageFileLoader.cpp
             VideoFileItemClassify.cpp
             VideoGeneratedImageFileLoader.cpp
-            VideoInfoDownloader.cpp
             VideoInfoScanner.cpp
             VideoInfoScannerArt.cpp
             VideoInfoScannerExtras.cpp
             VideoInfoTag.cpp
             VideoItemArtworkHandler.cpp
+            VideoLibrary.cpp
+            VideoLibraryQuery.cpp
             VideoLibraryQueue.cpp
             VideoStreamSelect.cpp
             VideoThumbLoader.cpp
@@ -70,12 +71,13 @@ set(HEADERS Bookmark.h
             VideoEmbeddedImageFileLoader.h
             VideoFileItemClassify.h
             VideoGeneratedImageFileLoader.h
-            VideoInfoDownloader.h
             VideoInfoScanner.h
             VideoInfoScannerArt.h
             VideoInfoScannerExtras.h
             VideoInfoTag.h
             VideoItemArtworkHandler.h
+            VideoLibrary.h
+            VideoLibraryQuery.h
             VideoLibraryQueue.h
             VideoStreamSelect.h
             VideoThumbLoader.h

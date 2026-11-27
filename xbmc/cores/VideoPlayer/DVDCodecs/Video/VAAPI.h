@@ -176,6 +176,12 @@ private:
 class CVideoSurfaces;
 class CVAAPIContext;
 
+struct CVaapiDeintLabelGate
+{
+  std::mutex mutex;
+  bool open{true};
+};
+
 struct CVaapiConfig
 {
   int surfaceWidth;
@@ -200,6 +206,8 @@ struct CVaapiConfig
   // pictures so the renderer can pick its sampling path per-fourcc without
   // re-inspecting the surface.
   std::int32_t pixelFormat{};
+  // owned by CDecoder; a plain pointer as the config is passed as a raw message payload
+  CVaapiDeintLabelGate* deintLabelGate{nullptr};
 };
 
 /**
@@ -547,6 +555,7 @@ public:
   ~CDecoder() override;
 
   bool Open (AVCodecContext* avctx, AVCodecContext* mainctx, const enum AVPixelFormat) override;
+  bool Reuse(AVCodecContext* avctx, const enum AVPixelFormat fmt) override;
   CDVDVideoCodec::VCReturn Decode (AVCodecContext* avctx, AVFrame* frame) override;
   bool GetPicture(AVCodecContext* avctx, VideoPicture* picture) override;
   void Reset() override;
@@ -591,6 +600,7 @@ protected:
   int m_ErrorCount;
 
   bool m_vaapiConfigured;
+  CVaapiDeintLabelGate m_deintLabelGate;
   CVaapiConfig  m_vaapiConfig;
   CVideoSurfaces m_videoSurfaces;
   int m_getBufferError;
@@ -612,6 +622,10 @@ private:
   };
 
   std::unique_ptr<AVBufferRef, AVBufferRefDeleter> m_deviceRef;
+  std::unique_ptr<AVBufferRef, AVBufferRefDeleter> m_framesRef;
+  AVPixelFormat m_swFormat{AV_PIX_FMT_NONE};
+  int m_profile{AV_PROFILE_UNKNOWN};
+  int m_refs{0};
 };
 
 //-----------------------------------------------------------------------------

@@ -65,6 +65,20 @@ constexpr auto SETTING_VIDEOPLAYER_USEVAAPIVP8 = "videoplayer.usevaapivp8";
 constexpr auto SETTING_VIDEOPLAYER_USEVAAPIVP9 = "videoplayer.usevaapivp9";
 constexpr auto SETTING_VIDEOPLAYER_PREFERVAAPIRENDER = "videoplayer.prefervaapirender";
 
+// a released decoder must not overwrite the label of the codec that replaced it
+static void SetDeintLabel(const CVaapiConfig& config, const std::string& label)
+{
+  if (!config.deintLabelGate)
+  {
+    config.processInfo->SetVideoDeintMethod(label);
+    return;
+  }
+
+  std::lock_guard lock(config.deintLabelGate->mutex);
+  if (config.deintLabelGate->open)
+    config.processInfo->SetVideoDeintMethod(label);
+}
+
 void VAAPI::VaErrorCallback(void *user_context, const char *message)
 {
   std::string str{message};
@@ -506,6 +520,7 @@ CDecoder::CDecoder(CProcessInfo& processInfo) :
   m_vaapiConfig.context = 0;
   m_vaapiConfig.configId = VA_INVALID_ID;
   m_vaapiConfig.processInfo = &m_processInfo;
+  m_vaapiConfig.deintLabelGate = &m_deintLabelGate;
   m_getBufferError = 0;
 }
 
@@ -788,10 +803,28 @@ bool CDecoder::Open(AVCodecContext* avctx, AVCodecContext* mainctx, const enum A
   framesCtx->width  = avctx->coded_width;
   framesCtx->height = avctx->coded_height;
 
-  avctx->hw_frames_ctx = framesRef;
+  m_framesRef.reset(framesRef);
+  avctx->hw_frames_ctx = av_buffer_ref(framesRef);
+  m_swFormat = avctx->pix_fmt;
+  m_profile = avctx->profile;
+  m_refs = avctx->refs;
   avctx->get_buffer2 = CDecoder::FFGetBuffer;
   avctx->slice_flags = SLICE_FLAG_CODED_ORDER|SLICE_FLAG_ALLOW_FIELD;
 
+  return true;
+}
+
+bool CDecoder::Reuse(AVCodecContext* avctx, const enum AVPixelFormat fmt)
+{
+  if (fmt != AV_PIX_FMT_VAAPI || !m_vaapiConfigured || m_DisplayState != VAAPI_OPEN ||
+      avctx->pix_fmt != m_swFormat || avctx->profile != m_profile || avctx->refs != m_refs ||
+      avctx->coded_width != m_vaapiConfig.surfaceWidth ||
+      avctx->coded_height != m_vaapiConfig.surfaceHeight ||
+      avctx->width != m_vaapiConfig.vidWidth || avctx->height != m_vaapiConfig.vidHeight ||
+      av_cmp_q(avctx->sample_aspect_ratio, m_vaapiConfig.aspect) != 0)
+    return false;
+
+  avctx->hw_frames_ctx = av_buffer_ref(m_framesRef.get());
   return true;
 }
 
@@ -803,6 +836,7 @@ void CDecoder::Close()
 
   FiniVAAPIOutput();
 
+  m_framesRef.reset();
   m_deviceRef.reset();
 
   if (m_vaapiConfig.context)
@@ -812,6 +846,11 @@ void CDecoder::Close()
 
 long CDecoder::Release()
 {
+  {
+    std::lock_guard lock(m_deintLabelGate.mutex);
+    m_deintLabelGate.open = false;
+  }
+
   if (m_presentPicture)
   {
     m_presentPicture->Release();
@@ -2159,7 +2198,7 @@ void COutput::InitCycle()
       m_discardedPostprocs.push_back(pp);
       m_pp->Discard(this, &COutput::ReadyForDisposal);
       m_pp = nullptr;
-      m_config.processInfo->SetVideoDeintMethod("unknown");
+      SetDeintLabel(m_config, "unknown");
     }
     if (!m_pp)
     {
@@ -2200,7 +2239,7 @@ void COutput::InitCycle()
       m_discardedPostprocs.push_back(pp);
       m_pp->Discard(this, &COutput::ReadyForDisposal);
       m_pp = nullptr;
-      m_config.processInfo->SetVideoDeintMethod("unknown");
+      SetDeintLabel(m_config, "unknown");
     }
     if (!m_pp)
     {
@@ -2379,7 +2418,7 @@ bool CSkipPostproc::PreInit(CVaapiConfig &config, SDiMethods *methods)
 
 bool CSkipPostproc::Init(EINTERLACEMETHOD method)
 {
-  m_config.processInfo->SetVideoDeintMethod("none");
+  SetDeintLabel(m_config, "none");
   return true;
 }
 
@@ -2597,22 +2636,22 @@ bool CVppPostproc::UpdateDeintMethod(EINTERLACEMETHOD method)
   {
   case VS_INTERLACEMETHOD_VAAPI_BOB:
     vppMethod = VAProcDeinterlacingBob;
-    m_config.processInfo->SetVideoDeintMethod("vaapi-bob");
+    SetDeintLabel(m_config, "vaapi-bob");
     break;
   case VS_INTERLACEMETHOD_VAAPI_MADI:
     vppMethod = VAProcDeinterlacingMotionAdaptive;
-    m_config.processInfo->SetVideoDeintMethod("vaapi-madi");
+    SetDeintLabel(m_config, "vaapi-madi");
     break;
   case VS_INTERLACEMETHOD_VAAPI_MACI:
     vppMethod = VAProcDeinterlacingMotionCompensated;
-    m_config.processInfo->SetVideoDeintMethod("vaapi-mcdi");
+    SetDeintLabel(m_config, "vaapi-mcdi");
     break;
   case VS_INTERLACEMETHOD_NONE:
     // Early exit, filter parameter buffer not needed then
-    m_config.processInfo->SetVideoDeintMethod("vaapi-none");
+    SetDeintLabel(m_config, "vaapi-none");
     return true;
   default:
-    m_config.processInfo->SetVideoDeintMethod("unknown");
+    SetDeintLabel(m_config, "unknown");
     return false;
   }
 
@@ -2970,6 +3009,8 @@ CFFmpegPostproc::CFFmpegPostproc()
   m_pFilterFrameIn = NULL;
   m_pFilterFrameOut = NULL;
   m_pFilterGraph = NULL;
+  m_pFilterIn = nullptr;
+  m_pFilterOut = nullptr;
   m_DVDPic.pts = DVD_NOPTS_VALUE;
   m_frametime = 0;
   m_lastOutPts = DVD_NOPTS_VALUE;
@@ -3037,6 +3078,16 @@ bool CFFmpegPostproc::PreInit(CVaapiConfig &config, SDiMethods *methods)
 
 bool CFFmpegPostproc::Init(EINTERLACEMETHOD method)
 {
+  if (!m_pFilterFrameIn)
+    m_pFilterFrameIn = av_frame_alloc();
+  if (!m_pFilterFrameOut)
+    m_pFilterFrameOut = av_frame_alloc();
+  if (!m_pFilterFrameIn || !m_pFilterFrameOut)
+  {
+    CLog::LogF(LOGERROR, "unable to alloc filter frames");
+    return false;
+  }
+
   if (!(m_pFilterGraph = avfilter_graph_alloc()))
   {
     CLog::Log(LOGERROR, "VAAPI::CFFmpegPostproc::Init - unable to alloc filter graph");
@@ -3121,7 +3172,7 @@ bool CFFmpegPostproc::Init(EINTERLACEMETHOD method)
       return false;
     }
 
-    m_config.processInfo->SetVideoDeintMethod("bwdif");
+    SetDeintLabel(m_config, "bwdif");
   }
   else if (method == VS_INTERLACEMETHOD_RENDER_BOB ||
            method == VS_INTERLACEMETHOD_NONE)
@@ -3129,19 +3180,17 @@ bool CFFmpegPostproc::Init(EINTERLACEMETHOD method)
     CLog::Log(LOGDEBUG, LOGVIDEO, "VAAPI::CFFmpegPostproc::Init  - skip deinterlacing");
     avfilter_inout_free(&outputs);
     avfilter_inout_free(&inputs);
-    m_config.processInfo->SetVideoDeintMethod("none");
+    SetDeintLabel(m_config, "none");
   }
   else
   {
     avfilter_inout_free(&outputs);
     avfilter_inout_free(&inputs);
-    m_config.processInfo->SetVideoDeintMethod("unknown");
+    SetDeintLabel(m_config, "unknown");
     return false;
   }
   m_diMethod = method;
 
-  m_pFilterFrameIn = av_frame_alloc();
-  m_pFilterFrameOut = av_frame_alloc();
   return true;
 }
 
@@ -3205,7 +3254,7 @@ bool CFFmpegPostproc::AddPicture(CVaapiDecodedPicture &inPic)
 
   if (m_diMethod == VS_INTERLACEMETHOD_DEINTERLACE)
   {
-    if (av_buffersrc_add_frame(m_pFilterIn, m_pFilterFrameIn) < 0)
+    if (!m_pFilterIn || av_buffersrc_add_frame(m_pFilterIn, m_pFilterFrameIn) < 0)
     {
       CLog::Log(LOGERROR, "CFFmpegPostproc::AddPicture - av_buffersrc_add_frame");
       goto error;
@@ -3292,6 +3341,11 @@ void CFFmpegPostproc::Close()
   {
     avfilter_graph_free(&m_pFilterGraph);
   }
+  m_pFilterIn = nullptr;
+  m_pFilterOut = nullptr;
+
+  av_frame_unref(m_pFilterFrameIn);
+  av_frame_unref(m_pFilterFrameOut);
 }
 
 void CFFmpegPostproc::Flush()
