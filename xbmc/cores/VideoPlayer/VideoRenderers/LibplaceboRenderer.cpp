@@ -246,7 +246,7 @@ CPlaceboRendererGL::CPlaceboRendererGL()
   std::tie(m_useDithering, m_ditherDepth) = CServiceBroker::GetWinSystem()->GetDitherSettings();
   // TODO: GL does not support Auto dithering yet; treat as 8-bit (previous default)
   if (m_ditherDepth == 0)
-    m_ditherDepth = 8;
+    m_ditherDepth = 10;
 
   m_fullRange = !CServiceBroker::GetWinSystem()->UseLimitedColor();
 
@@ -2374,7 +2374,7 @@ bool CPlaceboRendererGL::EnsureRenderTarget()
     return false;
   }
 
-  GLenum internalFormat = m_passthroughHDR ? GL_RGB10_A2 : GL_RGBA8;
+  GLenum internalFormat = GetOutputFormat();
   if (!m_targetFbo.CreateAndBindToTexture(GL_TEXTURE_2D, targetWidth, targetHeight,
                                         internalFormat, GL_UNSIGNED_BYTE, GL_NEAREST))
   {
@@ -2535,4 +2535,21 @@ AVColorPrimaries CPlaceboRendererGL::GetSrcPrimaries(AVColorPrimaries srcPrimari
   (void)width;
   (void)height;
   return srcPrimaries;
+}
+
+GLenum CPlaceboRendererGL::GetOutputFormat() const
+{
+  if (m_useDithering && m_ditherDepth <= 8)
+    return GL_RGBA8;
+
+  GLint r = 0;
+
+  glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_BACK_LEFT,
+                                        GL_FRAMEBUFFER_ATTACHMENT_RED_SIZE, &r);
+  CLog::Log(LOGDEBUG, "Output bit depth: {}bit", r);
+ 
+  if (r > 8)
+    return GL_RGB10_A2;
+  else
+    return GL_RGBA8;
 }
