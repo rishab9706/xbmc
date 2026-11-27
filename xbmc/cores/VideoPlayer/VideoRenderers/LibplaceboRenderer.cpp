@@ -2411,8 +2411,14 @@ pl_tex CPlaceboRendererGL::WrapGLTexture(CYuvPlane& plane)
     return nullptr;
   }
 
-  if (plane.wrapped && plane.wrappedId == plane.id)
+  int planeHeight = (int)plane.texheight;
+  int planeWidth = (int)plane.texwidth;
+  if (plane.wrapped && plane.wrappedId == plane.id &&
+      planeHeight == plane.wrapped->params.h &&
+      planeWidth == plane.wrapped->params.w)
+  {
     return plane.wrapped;
+  }
 
   if (plane.wrapped)
     pl_tex_destroy(m_gpu, &plane.wrapped);
