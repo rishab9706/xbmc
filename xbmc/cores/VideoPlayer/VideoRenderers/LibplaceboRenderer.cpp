@@ -2354,29 +2354,30 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
     render_params.plane_upscaler = &pl_filter_catmull_rom;
     render_params.plane_downscaler = &pl_filter_catmull_rom;
     render_params.disable_linear_scaling = true;
+    const pl_filter_config *scaler = nullptr;
     switch (m_scalingMethod)
     {
       case VS_SCALINGMETHOD_LANCZOS3:
-        render_params.upscaler = &pl_filter_lanczos;
-        render_params.downscaler = &pl_filter_lanczos;
+        scaler = &pl_filter_lanczos;
         break;
       case VS_SCALINGMETHOD_SPLINE36_FAST:
-        render_params.upscaler = &pl_filter_spline36;
-        render_params.downscaler = &pl_filter_spline36;
+        scaler = &pl_filter_spline36;
         break;
       case VS_SCALINGMETHOD_CUBIC_CATMULL:
-        render_params.upscaler = &pl_filter_catmull_rom;
-        render_params.downscaler = &pl_filter_catmull_rom;
+        scaler = &pl_filter_catmull_rom;
         break;
       case VS_SCALINGMETHOD_CUBIC_MITCHELL:
-        render_params.upscaler = &pl_filter_mitchell;
-        render_params.downscaler = &pl_filter_mitchell;
+        scaler = &pl_filter_mitchell;
+        break;
+      case VS_SCALINGMETHOD_LINEAR:
+        scaler = &pl_filter_bilinear;
         break;
       default:
-        render_params.upscaler = &pl_filter_lanczos;
-        render_params.downscaler = &pl_filter_lanczos;
+        scaler = &pl_filter_bilinear;
         break;
     }
+    render_params.upscaler = scaler;
+    render_params.downscaler = scaler;
 
     // Tone mapping
     pl_color_map_params colorMapParams = pl_color_map_default_params;
@@ -2545,6 +2546,7 @@ bool CPlaceboRendererGL::Supports(ESCALINGMETHOD method) const
   return method == VS_SCALINGMETHOD_CUBIC_CATMULL ||
          method == VS_SCALINGMETHOD_CUBIC_MITCHELL ||
          method == VS_SCALINGMETHOD_LANCZOS3 ||
+         method == VS_SCALINGMETHOD_LINEAR ||
          method == VS_SCALINGMETHOD_SPLINE36;
 }
 
