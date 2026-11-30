@@ -9,6 +9,7 @@
 #include "filesystem/File.h"
 #include "filesystem/SpecialProtocol.h"
 #include "rendering/GLExtensions.h"
+#include "rendering/MatrixGL.h"
 #include "rendering/gl/RenderSystemGL.h"
 #include "utils/GLUtils.h"
 #include "utils/URIUtils.h"
@@ -50,21 +51,6 @@ bool IsSemiPlanarFormat(AVPixelFormat format)
 {
   return format == AV_PIX_FMT_NV12 || format == AV_PIX_FMT_P010 ||
          format == AV_PIX_FMT_P012 || format == AV_PIX_FMT_P016;
-}
-
-void BlitTarget(GLuint fbo, CRect& srcRect, CRect& dstRect)
-{
-  glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
-  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-
-  glBlitFramebuffer(srcRect.x1, srcRect.y1,
-                    srcRect.x2, srcRect.y2,
-                    dstRect.x1, dstRect.y1,
-                    dstRect.x2, dstRect.y2,
-                    GL_COLOR_BUFFER_BIT, GL_LINEAR);
-
-  glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
 }
 
 /* libplacebo never removes stale cache files, so enforce the size limit here by
@@ -560,6 +546,17 @@ bool CPlaceboRendererGL::Configure(const VideoPicture &picture, float fps, unsig
     return false;
   }
 
+  if (!m_videoFilterShader)
+  {
+    m_videoFilterShader = std::make_unique<Shaders::GL::DefaultFilterShader>();
+    if (!m_videoFilterShader->CompileAndLink())
+    {
+      CLog::Log(LOGERROR, "PlaceboRendererGL::InitPlacebo: video filter shader failed");
+      m_videoFilterShader.reset();
+      return false;
+    }
+  }
+
   m_sourceWidth = picture.iWidth;
   m_sourceHeight = picture.iHeight;
   m_renderOrientation = orientation;
@@ -638,8 +635,6 @@ void CPlaceboRendererGL::AddVideoPicture(const VideoPicture &picture, int index)
   buf.hasDynamicMetadata = picture.hasDynamicMetadata;
   buf.dynamicMetadata = picture.dynamicMetadata;
   buf.doviMetadata = picture.doviMetadata;
-
-  m_newFrame = true;
 }
 
 void CPlaceboRendererGL::ReleaseBuffer(int idx)
@@ -858,6 +853,9 @@ void CPlaceboRendererGL::RenderUpdate(int index, int index2, bool clear, unsigne
     glDisable(GL_BLEND);
   }
 
+  if (m_videoFilterShader)
+    m_videoFilterShader->SetAlpha(m_renderAlpha/255.0f);
+
   if (!Render(flags, m_iYUVRenderBuffer) && clear)
     ClearBackBuffer();
 
@@ -867,6 +865,8 @@ void CPlaceboRendererGL::RenderUpdate(int index, int index2, bool clear, unsigne
     m_renderAlpha = alpha / 2;
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    if (m_videoFilterShader)
+      m_videoFilterShader->SetAlpha(m_renderAlpha/255.0f);
     Render(flags, m_iYUVRenderBuffer);
   }
 
@@ -928,6 +928,99 @@ void CPlaceboRendererGL::ClearBackBufferQuad()
   glDeleteBuffers(1, &vertexVBO);
 
   m_renderSystem->DisableShader();
+}
+
+void CPlaceboRendererGL::BlitTarget(CRect& dstRect)
+{
+  if (!m_videoFilterShader || !m_targetFbo.Texture() ||
+      m_targetWidth <= 0 || m_targetHeight <= 0)
+    return;
+
+  // libplacebo renders into the offscreen target; composite it onto the backbuffer.
+  glActiveTexture(GL_TEXTURE0);
+  m_targetFbo.SetFiltering(GL_TEXTURE_2D, GL_NEAREST);
+
+  m_videoFilterShader->SetSourceTexture(0);
+  m_videoFilterShader->SetHeight(m_targetHeight);
+  m_videoFilterShader->SetWidth(m_targetWidth);
+  m_videoFilterShader->SetMatrices(glMatrixProject.Get(), glMatrixModview.Get());
+  m_videoFilterShader->Enable();
+
+  struct PackedVertex
+  {
+    float x, y, z;
+    float u1, v1;
+  } vertex[4];
+
+  float x1 = dstRect.x1 / m_targetWidth;
+  float y1 = dstRect.y1 / m_targetHeight;
+  float x2 = dstRect.x2 / m_targetWidth;
+  float y2 = dstRect.y2 / m_targetHeight;
+
+  // Setup vertex position values
+  // top left
+  vertex[0].x = m_rotatedDestCoords[0].x;
+  vertex[0].y = m_rotatedDestCoords[0].y;
+  vertex[0].z = 0.0f;
+  vertex[0].u1 = x1;
+  vertex[0].v1 = y1;
+
+  // top right
+  vertex[1].x = m_rotatedDestCoords[1].x;
+  vertex[1].y = m_rotatedDestCoords[1].y;
+  vertex[1].z = 0.0f;
+  vertex[1].u1 = x2;
+  vertex[1].v1 = y1;
+
+  // bottom right
+  vertex[2].x = m_rotatedDestCoords[2].x;
+  vertex[2].y = m_rotatedDestCoords[2].y;
+  vertex[2].z = 0.0f;
+  vertex[2].u1 = x2;
+  vertex[2].v1 = y2;
+
+  // bottom left
+  vertex[3].x = m_rotatedDestCoords[3].x;
+  vertex[3].y = m_rotatedDestCoords[3].y;
+  vertex[3].z = 0.0f;
+  vertex[3].u1 = x1;
+  vertex[3].v1 = y2;
+  const GLubyte idx[4] = {0, 1, 3, 2};
+
+  GLuint vertexVBO = 0;
+  GLuint indexVBO = 0;
+  glGenBuffers(1, &vertexVBO);
+  glBindBuffer(GL_ARRAY_BUFFER, vertexVBO);
+  glBufferData(GL_ARRAY_BUFFER, sizeof(vertex), vertex, GL_STATIC_DRAW);
+
+  const GLint vertLoc = m_videoFilterShader->GetVertexLoc();
+  const GLint loc = m_videoFilterShader->GetCoordLoc();
+
+  glVertexAttribPointer(vertLoc, 3, GL_FLOAT, 0, sizeof(PackedVertex),
+                        reinterpret_cast<const GLvoid*>(offsetof(PackedVertex, x)));
+  glVertexAttribPointer(loc, 2, GL_FLOAT, 0, sizeof(PackedVertex),
+                        reinterpret_cast<const GLvoid*>(offsetof(PackedVertex, u1)));
+
+  glEnableVertexAttribArray(vertLoc);
+  glEnableVertexAttribArray(loc);
+
+  glGenBuffers(1, &indexVBO);
+  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexVBO);
+  glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(idx), idx, GL_STATIC_DRAW);
+
+  glDrawElements(GL_TRIANGLE_STRIP, 4, GL_UNSIGNED_BYTE, nullptr);
+
+  glDisableVertexAttribArray(loc);
+  glDisableVertexAttribArray(vertLoc);
+
+  glBindBuffer(GL_ARRAY_BUFFER, 0);
+  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+  glDeleteBuffers(1, &vertexVBO);
+  glDeleteBuffers(1, &indexVBO);
+
+  m_videoFilterShader->Disable();
+
+  glBindTexture(GL_TEXTURE_2D, 0);
 }
 
 //draw black bars around the video quad, this is more efficient than glClear()
@@ -1077,6 +1170,8 @@ void CPlaceboRendererGL::UnInit()
   m_lastRenderedBuffer = -1;
   m_lastRenderedField = -1;
 
+  m_videoFilterShader.reset();
+
   if (m_renderer)
     pl_renderer_destroy(&m_renderer);
   if (m_opengl)
@@ -1180,14 +1275,11 @@ bool CPlaceboRendererGL::UploadTexture(int index)
     if (ret)
     {
       m_buffers[index].loaded = true;
-      m_renderDirty = true;
     }
   }
 
   if (ret)
     CalculateTextureSourceRects(index, 3);
-
-  m_renderDirty = true;
   return ret;
 }
 
@@ -2035,16 +2127,13 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
 
   // The expensive libplacebo passes only need to run when the frame or the
   // geometry changes; repeated vsyncs just re-composite the cached result.
-  const bool needsRender = m_newFrame || m_renderDirty;
+  const bool needsRender = buf.pts != m_pts || field != FIELD_FULL || m_renderDirty;
 
   if (needsRender)
   {
     // Wrap GL textures as pl_tex
     pl_tex y_tex = nullptr, u_tex = nullptr, v_tex = nullptr;
 
-    // Only FIELD_FULL is ever uploaded with picture data. The field slots are
-    // unused here: libplacebo reconstructs the requested field from the weaved
-    // frame via frame.field / PL_DEINTERLACE_BOB.
     if (IsSemiPlanarFormat(m_format))
     {
       // NV12/P010: Y + interleaved UV
@@ -2108,10 +2197,6 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
       frame.planes[2].components = 1;
       frame.planes[2].component_mapping[0] = PL_CHANNEL_V;
     }
-
-    // Kodi uploads the top row first, so the planes are not flipped.
-    for (int i = 0; i < frame.num_planes; i++)
-      frame.planes[i].flipped = false;
 
     // Set chroma location
     switch (CONF_FLAGS_CHROMA_MASK(m_iFlags))
@@ -2186,13 +2271,11 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
     frame.color = csp;
     if (field == FIELD_TOP)
     {
-      frame.field = PL_FIELD_TOP;
       frame.first_field = PL_FIELD_TOP;
     }
     else if (field == FIELD_BOT)
     {
-      frame.field = PL_FIELD_BOTTOM;
-      frame.first_field = PL_FIELD_TOP;
+      frame.first_field = PL_FIELD_BOTTOM;
     }
     else
     {
@@ -2204,7 +2287,6 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
     pl_frame target_frame = {};
     target_frame.num_planes = 1;
     target_frame.planes[0].texture = m_targetTex;
-    target_frame.planes[0].flipped = true;
     target_frame.planes[0].components = 3;
     target_frame.planes[0].component_mapping[0] = PL_CHANNEL_R;
     target_frame.planes[0].component_mapping[1] = PL_CHANNEL_G;
@@ -2218,7 +2300,7 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
     pl_color_repr target_repr = {};
     target_repr.sys = PL_COLOR_SYSTEM_RGB;
     target_repr.levels = PL_COLOR_LEVELS_FULL;
-    target_repr.alpha = PL_ALPHA_NONE;
+    target_repr.alpha = PL_ALPHA_INDEPENDENT;
 
     pl_color_space target_csp = {};
     target_csp.primaries = PL_COLOR_PRIM_BT_709;
@@ -2235,17 +2317,6 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
     deintParams.algo = PL_DEINTERLACE_BOB;
     if (field != FIELD_FULL)
       render_params.deinterlace_params = &deintParams;
-
-    // Apply the alpha CRenderManager passed for this pass as the output alpha.
-    // Keep libplacebo from premultiplying or compositing against the
-    // background: GL is the only place that should apply alpha, matching
-    // CLinuxRendererGL's shader alpha + glBlendFunc behaviour.
-    if (m_renderAlpha < 255)
-    {
-      render_params.transparency = 1.0f - m_renderAlpha / 255.0f;
-      render_params.background = PL_CLEAR_SKIP;
-      render_params.blend_params = &pl_alpha_overlay;
-    }
 
     // Dithering
     pl_dither_params ditherParams = {};
@@ -2341,14 +2412,10 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
   }
 
   m_renderDirty = false;
-  m_newFrame = false;
+  m_pts = buf.pts;
 
-  CRect blitRect;
-  blitRect.x1 = dstRect.x1;
-  blitRect.x2 = dstRect.x2;
-  blitRect.y1 = m_targetHeight - dstRect.y2;
-  blitRect.y2 = m_targetHeight - dstRect.y1;
-  BlitTarget(m_targetFbo.FBO(), blitRect, blitRect);
+  stateGuard.Restore();
+  BlitTarget(dstRect);
 
   return true;
 }

@@ -14,6 +14,7 @@
 #include "FrameBufferObject.h"
 #include "RenderInfo.h"
 #include "BaseRenderer.h"
+#include "VideoShaders/VideoFilterShaderGL.h"
 #include "utils/Geometry.h"
 
 extern "C" {
@@ -25,6 +26,7 @@ extern "C" {
 #include <libplacebo/renderer.h>
 }
 
+#include <memory>
 #include <vector>
 
 class CRenderSystemGL;
@@ -114,6 +116,7 @@ protected:
 
   bool Render(unsigned int flags, int renderBuffer);
   bool RenderPlacebo(int renderBuffer, int field);
+  void BlitTarget(CRect& dstRect);
   void ClearBackBuffer();
   void ClearBackBufferQuad();
   void DrawBlackBars();
@@ -177,6 +180,7 @@ protected:
   bool m_bValidated = false;
   GLenum m_textureTarget = GL_TEXTURE_2D;
   CRenderSystemGL *m_renderSystem = nullptr;
+  std::unique_ptr<Shaders::GL::DefaultFilterShader> m_videoFilterShader;
   int m_currentField = FIELD_FULL;
 
   // YUV decoder textures
@@ -197,7 +201,6 @@ protected:
   bool m_passthroughHDR = false;
   bool m_hdrFboActive{false};
   double m_pts = 0.0;
-  bool m_newFrame = false;
 
   // Placebo Objects
   pl_opengl m_opengl = NULL;
