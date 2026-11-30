@@ -2295,6 +2295,21 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
     target_frame.crop = {dstRect.x1, dstRect.y1, 
                          dstRect.x2, dstRect.y2};
 
+    switch (m_renderOrientation)
+    {
+    case 90:
+      target_frame.rotation = PL_ROTATION_90;
+      break;
+    case 180:
+      target_frame.rotation = PL_ROTATION_180;
+      break;
+    case 270:
+      target_frame.rotation = PL_ROTATION_270;
+      break;
+    default:
+      target_frame.rotation = PL_ROTATION_0;
+    }
+
     target_frame.icc = m_iccProfile;
 
     pl_color_repr target_repr = {};
