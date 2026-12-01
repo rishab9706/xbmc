@@ -182,25 +182,6 @@ private:
   GLboolean m_depthTest = GL_FALSE;
   GLboolean m_cullFace = GL_FALSE;
 };
-
-std::vector<uint8_t> ReadFile(const std::string& path)
-{
-  std::ifstream file(path, std::ios::binary | std::ios::ate);
-  if (!file)
-    return {};
-
-  const std::streamsize size = file.tellg();
-  if (size <= 0)
-    return {};
-
-  std::vector<uint8_t> data(static_cast<size_t>(size));
-
-  file.seekg(0, std::ios::beg);
-  if (!file.read(reinterpret_cast<char*>(data.data()), size))
-    return {};
-
-  return data;
-}
 } // namespace
 
 CPlaceboRendererGL::CPictureBuffer::CPictureBuffer()
@@ -344,7 +325,9 @@ void CPlaceboRendererGL::InitIcc()
     return;
   }
 
-  const std::vector<uint8_t> iccData = ReadFile(m_iccPath);
+  std::vector<uint8_t> iccData = {};
+  XFILE::CFile iccFile = {};
+  iccFile.LoadFile(m_iccPath, iccData);
   if (iccData.empty())
   {
     CLog::Log(LOGWARNING, "Failed to read ICC profile: {}", m_iccPath);
@@ -402,7 +385,9 @@ void CPlaceboRendererGL::CheckIccParams()
     return;
   }
 
-  const std::vector<uint8_t> iccData = ReadFile(path);
+  std::vector<uint8_t> iccData = {};
+  XFILE::CFile iccFile = {};
+  iccFile.LoadFile(path, iccData);
   if (iccData.empty())
   {
     CLog::Log(LOGWARNING, "Failed to read ICC profile: {}", path);
