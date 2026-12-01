@@ -831,7 +831,7 @@ void CPlaceboRendererGL::RenderUpdate(int index, int index2, bool clear, unsigne
   if (alpha < 255)
   {
     glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
   }
   else
   {
@@ -849,7 +849,7 @@ void CPlaceboRendererGL::RenderUpdate(int index, int index2, bool clear, unsigne
     m_iYUVRenderBuffer = index;
     m_renderAlpha = alpha / 2;
     glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     if (m_videoFilterShader)
       m_videoFilterShader->SetAlpha(m_renderAlpha/255.0f);
     Render(flags, m_iYUVRenderBuffer);
