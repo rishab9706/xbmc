@@ -19,6 +19,7 @@
 #include "settings/SettingsComponent.h"
 #include "settings/Settings.h"
 #include "ColorManager.h"
+#include "VideoRenderers/VideoShaders/ConversionMatrix.h"
 
 #include <algorithm>
 #include <cmath>
@@ -2364,6 +2365,14 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
     render_params.upscaler = scaler;
     render_params.downscaler = scaler;
 
+    // Color adjustments
+    pl_color_adjustment colorAdjustment = pl_color_adjustment_neutral;
+    colorAdjustment.gamma = m_videoSettings.m_Gamma / 50.0f;
+    colorAdjustment.hue = (m_videoSettings.m_Hue - 50.0f) / 50.0f * (float)M_PI;
+    colorAdjustment.saturation = m_videoSettings.m_Saturation * 0.02f;
+    colorAdjustment.contrast = m_videoSettings.m_Contrast * 0.02f;
+    render_params.color_adjustment = &colorAdjustment;
+
     // Tone mapping
     pl_color_map_params colorMapParams = pl_color_map_default_params;
     colorMapParams.metadata = PL_HDR_METADATA_ANY;
@@ -2519,10 +2528,15 @@ bool CPlaceboRendererGL::Supports(ERENDERFEATURE feature) const
 {
   switch (feature)
   {
-    case RENDERFEATURE_TONEMAP:
-      return true;
-    default:
-      return false;
+  case RENDERFEATURE_TONEMAP:
+  case RENDERFEATURE_HUE:
+  case RENDERFEATURE_SATURATION:
+  case RENDERFEATURE_CONTRAST:
+    return true;
+  case RENDERFEATURE_GAMMA:
+    return !m_streamIsHDR;
+  default:
+    return false;
   }
 }
 
