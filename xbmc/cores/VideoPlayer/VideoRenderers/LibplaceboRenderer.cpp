@@ -2300,7 +2300,7 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
 
     pl_color_repr target_repr = {};
     target_repr.sys = PL_COLOR_SYSTEM_RGB;
-    target_repr.levels = PL_COLOR_LEVELS_FULL;
+    target_repr.levels = m_fullRange ? PL_COLOR_LEVELS_FULL : PL_COLOR_LEVELS_LIMITED;
     target_repr.alpha = PL_ALPHA_INDEPENDENT;
 
     pl_color_space target_csp = {};
