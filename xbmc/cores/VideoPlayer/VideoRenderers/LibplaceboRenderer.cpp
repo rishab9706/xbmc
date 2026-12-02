@@ -2371,6 +2371,7 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
     colorAdjustment.hue = (m_videoSettings.m_Hue - 50.0f) / 50.0f * (float)M_PI;
     colorAdjustment.saturation = m_videoSettings.m_Saturation * 0.02f;
     colorAdjustment.contrast = m_videoSettings.m_Contrast * 0.02f;
+    colorAdjustment.brightness = m_videoSettings.m_Brightness * 0.01f - 0.5f;
     render_params.color_adjustment = &colorAdjustment;
 
     // Tone mapping
@@ -2532,6 +2533,7 @@ bool CPlaceboRendererGL::Supports(ERENDERFEATURE feature) const
   case RENDERFEATURE_HUE:
   case RENDERFEATURE_SATURATION:
   case RENDERFEATURE_CONTRAST:
+  case RENDERFEATURE_BRIGHTNESS:
     return true;
   case RENDERFEATURE_GAMMA:
     return !m_streamIsHDR;
