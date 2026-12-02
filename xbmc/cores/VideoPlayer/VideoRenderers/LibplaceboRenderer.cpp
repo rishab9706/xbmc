@@ -775,6 +775,7 @@ void CPlaceboRendererGL::LoadPlane(CYuvPlane& plane, int type,
 
 bool CPlaceboRendererGL::Flush(bool saveBuffers)
 {
+  pl_renderer_flush_cache(m_renderer);
   bool safe = saveBuffers && CanSaveBuffers();
   glFinish();
 
