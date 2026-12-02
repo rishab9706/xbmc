@@ -2367,7 +2367,7 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
 
     // Color adjustments
     pl_color_adjustment colorAdjustment = pl_color_adjustment_neutral;
-    colorAdjustment.gamma = m_videoSettings.m_Gamma / 50.0f;
+    colorAdjustment.gamma = CConvertMatrix::GetGammaExponent(m_videoSettings.m_Gamma);
     colorAdjustment.hue = (m_videoSettings.m_Hue - 50.0f) / 50.0f * (float)M_PI;
     colorAdjustment.saturation = m_videoSettings.m_Saturation * 0.02f;
     colorAdjustment.contrast = m_videoSettings.m_Contrast * 0.02f;
