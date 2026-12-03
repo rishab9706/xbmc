@@ -350,6 +350,8 @@ void CPlaceboRendererGL::InitCache()
 
 bool CPlaceboRendererGL::InitPlacebo()
 {
+  m_renderSystem->ResetGLErrors();
+
   if (m_opengl)
     return true;
 
@@ -2356,6 +2358,8 @@ bool CPlaceboRendererGL::EnsureRenderTarget()
 
 pl_tex CPlaceboRendererGL::WrapGLTexture(CYuvPlane& plane)
 {
+  m_renderSystem->ResetGLErrors();
+
   if (!plane.id)
   {
     if (plane.wrapped)
