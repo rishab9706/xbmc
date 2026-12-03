@@ -352,40 +352,49 @@ bool CPlaceboRendererGL::InitPlacebo()
 {
   m_renderSystem->ResetGLErrors();
 
-  if (m_opengl)
-    return true;
-
-  struct pl_log_params logParams = 
+  if (!m_log)
   {
-    .log_cb = logCallback,
-    .log_priv = nullptr,
-    .log_level = PL_LOG_ALL
-  };
-  m_log = pl_log_create(PL_API_VER, &logParams);
-  if (!m_log) 
-  {
-    CLog::Log(LOGERROR, "PlaceboRendererGL::InitPlacebo: Log initialisation failed");
-    return false;
+    struct pl_log_params logParams = 
+    {
+      .log_cb = logCallback,
+      .log_priv = nullptr,
+      .log_level = PL_LOG_ALL
+    };
+    m_log = pl_log_create(PL_API_VER, &logParams);
+    if (!m_log) 
+    {
+      CLog::Log(LOGERROR, "PlaceboRendererGL::InitPlacebo: Log initialisation failed");
+      return false;
+    }
   }
 
-  struct pl_opengl_params glParams = pl_opengl_default_params;
-  m_opengl = pl_opengl_create(m_log, &glParams);
-  if (!m_opengl) 
+  if (!m_opengl)
   {
-    CLog::Log(LOGERROR, "PlaceboRendererGL::InitPlacebo: OpenGL device creation failed");
-    return false;
-  }
-  m_gpu = m_opengl->gpu;
-
-  m_renderer = pl_renderer_create(m_log, m_gpu);
-  if (!m_renderer) 
-  {
-    CLog::Log(LOGERROR, "PlaceboRendererGL::InitPlacebo: Renderer initialisation failed");
-    return false;
+    struct pl_opengl_params glParams = pl_opengl_default_params;
+    m_opengl = pl_opengl_create(m_log, &glParams);
+    if (!m_opengl) 
+    {
+      CLog::Log(LOGERROR, "PlaceboRendererGL::InitPlacebo: OpenGL device creation failed");
+      return false;
+    }
+    m_gpu = m_opengl->gpu;
   }
 
-  m_iccManager.Init(m_log);
-  InitCache();
+  if (!m_renderer)
+  {
+    m_renderer = pl_renderer_create(m_log, m_gpu);
+    if (!m_renderer) 
+    {
+      CLog::Log(LOGERROR, "PlaceboRendererGL::InitPlacebo: Renderer initialisation failed");
+      return false;
+    }
+  }
+
+  if (!m_iccManager.m_icc)
+    m_iccManager.Init(m_log);
+
+  if (!m_shaderCache && !m_iccCache)
+    InitCache();
 
   return true;
 }

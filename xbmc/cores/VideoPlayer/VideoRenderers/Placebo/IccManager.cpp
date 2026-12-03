@@ -4,16 +4,21 @@
 #include "ServiceBroker.h"
 #include "filesystem/File.h"
 #include "utils/log.h"
+#include "cores/VideoPlayer/VideoRenderers/ColorManager.h"
 
 using namespace Placebo;
 
 void CIccManager::Init(pl_log log)
 {
+  const std::shared_ptr<CSettings> settings = CServiceBroker::GetSettingsComponent()->GetSettings();
+  if (!settings->GetBool("videoscreen.cmsenabled"))
+    return;
+  if (settings->GetInt("videoscreen.cmsmode") != CMS_MODE_PROFILE)
+    return;
+
   Close();
 
-  const std::shared_ptr<CSettings> settings = CServiceBroker::GetSettingsComponent()->GetSettings();
   m_iccPath = settings->GetString("videoscreen.displayprofile");
-
   if (m_iccPath.empty())
     return;
 
