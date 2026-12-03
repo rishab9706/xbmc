@@ -2423,6 +2423,8 @@ bool CPlaceboRendererGL::Supports(ERENDERFEATURE feature) const
   case RENDERFEATURE_SATURATION:
   case RENDERFEATURE_CONTRAST:
   case RENDERFEATURE_BRIGHTNESS:
+  case RENDERFEATURE_PIXEL_RATIO:
+  case RENDERFEATURE_ZOOM:
     return true;
   case RENDERFEATURE_GAMMA:
     return !m_streamIsHDR;
