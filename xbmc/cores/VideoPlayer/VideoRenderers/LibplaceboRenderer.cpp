@@ -256,9 +256,6 @@ bool CPlaceboRendererGL::ValidateRenderTarget()
       DeleteTexture(i);
     }
 
-    if (!InitPlacebo())
-      return false;
-
     // trigger update of video filters
     m_scalingMethodGui = VS_SCALINGMETHOD_MAX;
 
@@ -412,6 +409,9 @@ bool CPlaceboRendererGL::Configure(const VideoPicture &picture, float fps, unsig
     CLog::Log(LOGERROR, "PlaceboRendererGL::Configure: unsupported pixel format");
     return false;
   }
+
+  if (!InitPlacebo())
+    return false;
 
   if (!m_videoFilterShader)
   {
