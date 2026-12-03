@@ -302,136 +302,6 @@ static void logCallback(void* priv, enum pl_log_level logLevel, const char* logM
   }
 }
 
-void CPlaceboRendererGL::InitIcc()
-{
-  if (m_iccProfile)
-  {
-    return;
-  }
-
-  const std::shared_ptr<CSettings> settings = CServiceBroker::GetSettingsComponent()->GetSettings();
-  if (!settings->GetBool("videoscreen.cmsenabled"))
-  {
-    return;
-  }
-
-  if (settings->GetInt("videoscreen.cmsmode") != CMS_MODE_PROFILE)
-  {
-    return;
-  }
-
-  m_iccPath = settings->GetString("videoscreen.displayprofile");
-  if (m_iccPath.empty())
-  {
-    return;
-  }
-
-  std::vector<uint8_t> iccData = {};
-  XFILE::CFile iccFile = {};
-  iccFile.LoadFile(m_iccPath, iccData);
-  if (iccData.empty())
-  {
-    CLog::Log(LOGWARNING, "Failed to read ICC profile: {}", m_iccPath);
-    return;
-  }
-  pl_icc_profile p = 
-  {
-    .data = iccData.data(),
-    .len = iccData.size(),
-    .signature = 0
-  };
-  pl_icc_profile_compute_signature(&p);
-
-  m_iccLutSize = 1 << settings->GetInt("videoscreen.cmslutsize");
-  m_iccParams.size_r = m_iccParams.size_g = m_iccParams.size_b = m_iccLutSize;
-  m_iccParams.use_vcgt = true;
-  m_iccParams.vcgt_size = 256;
-  m_iccParams.intent = PL_INTENT_RELATIVE_COLORIMETRIC;
-  if (m_iccCache)
-  {
-    m_iccParams.cache = m_iccCache;
-  }
-
-  if (!pl_icc_update(m_log, &m_iccProfile, &p, &m_iccParams))
-  {
-    CLog::Log(LOGWARNING, "Failed to open ICC Profile");
-    m_iccPath.clear();
-    m_iccLutSize = 0;
-    return;
-  }
-}
-
-void CPlaceboRendererGL::CheckIccParams()
-{
-  const std::shared_ptr<CSettings> settings = CServiceBroker::GetSettingsComponent()->GetSettings();
-  std::string path = settings->GetString("videoscreen.displayprofile");
-  int lutSize = 1 << settings->GetInt("videoscreen.cmslutsize");
-
-  if (settings->GetInt("videoscreen.cmsmode") != CMS_MODE_PROFILE || 
-      !settings->GetBool("videoscreen.cmsenabled") ||
-      path.empty())
-  {
-    if (m_iccProfile)
-    {
-      pl_icc_close(&m_iccProfile);
-      m_iccProfile = nullptr;
-    }
-    m_iccPath.clear();
-    m_iccLutSize = 0;
-    return;
-  }
-
-  if (path == m_iccPath && lutSize == m_iccLutSize)
-  {
-    return;
-  }
-
-  std::vector<uint8_t> iccData = {};
-  XFILE::CFile iccFile = {};
-  iccFile.LoadFile(path, iccData);
-  if (iccData.empty())
-  {
-    CLog::Log(LOGWARNING, "Failed to read ICC profile: {}", path);
-    if (m_iccProfile)
-    {
-      pl_icc_close(&m_iccProfile);
-      m_iccProfile = nullptr;
-    }
-    m_iccPath.clear();
-    m_iccLutSize = 0;
-    m_renderDirty = true;
-    return;
-  }
-  pl_icc_profile p = 
-  {
-    .data = iccData.data(),
-    .len = iccData.size(),
-    .signature = 0
-  };
-  pl_icc_profile_compute_signature(&p);
-
-  m_iccPath = path;
-  m_iccLutSize = lutSize;
-  m_iccParams.size_r = m_iccParams.size_g = m_iccParams.size_b = m_iccLutSize;
-  m_iccParams.intent = PL_INTENT_RELATIVE_COLORIMETRIC;
-  m_iccParams.use_vcgt = true;
-  m_iccParams.vcgt_size = 256;
-  if (m_iccCache)
-  {
-    m_iccParams.cache = m_iccCache;
-  }
-
-  if (!pl_icc_update(m_log, &m_iccProfile, &p, &m_iccParams))
-  {
-    CLog::Log(LOGWARNING, "Failed to update icc profile");
-    m_iccPath.clear();
-    m_iccLutSize = 0;
-    return;
-  }
-
-  m_renderDirty = true;
-}
-
 void CPlaceboRendererGL::InitCache()
 {
   const std::string base = URIUtils::AddFileToFolder(
@@ -473,6 +343,7 @@ void CPlaceboRendererGL::InitCache()
   m_iccCache = pl_cache_create(&iccParams);
 
   pl_gpu_set_cache(m_gpu, m_shaderCache);
+  m_iccManager.SetCache(m_iccCache);
 
   CLog::Log(LOGDEBUG, "PlaceboRendererGL: Using shader and LUT cache in {}", base);
 }
@@ -504,8 +375,6 @@ bool CPlaceboRendererGL::InitPlacebo()
   }
   m_gpu = m_opengl->gpu;
 
-  InitCache();
-
   m_renderer = pl_renderer_create(m_log, m_gpu);
   if (!m_renderer) 
   {
@@ -513,7 +382,8 @@ bool CPlaceboRendererGL::InitPlacebo()
     return false;
   }
 
-  InitIcc();
+  m_iccManager.Init(m_log);
+  InitCache();
 
   return true;
 }
@@ -1165,15 +1035,14 @@ void CPlaceboRendererGL::UnInit()
     pl_opengl_destroy(&m_opengl);
   if (m_log)
     pl_log_destroy(&m_log);
-  if (m_iccProfile)
-    pl_icc_close(&m_iccProfile);
+
+  m_iccManager.Close();
 
   if (m_shaderCache)
     CLog::Log(LOGDEBUG, "PlaceboRendererGL: Shader cache holds {} objects",
               pl_cache_objects(m_shaderCache));
   pl_cache_destroy(&m_iccCache);
   pl_cache_destroy(&m_shaderCache);
-  m_iccParams.cache = nullptr;
   m_shaderCacheDir.clear();
   m_iccCacheDir.clear();
 
@@ -2105,7 +1974,7 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
   CPictureBuffer& buf = m_buffers[index];
 
   CheckVideoParameters(index);
-  CheckIccParams();
+  m_iccManager.Update(m_log);
 
   CGLStateGuard stateGuard;
 
@@ -2297,7 +2166,11 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
       target_frame.rotation = PL_ROTATION_0;
     }
 
-    target_frame.icc = m_iccProfile;
+    const std::shared_ptr<CSettings> settings = CServiceBroker::GetSettingsComponent()->GetSettings();
+    bool needsIcc = settings->GetBool("videoscreen.cmsenabled") && 
+                    settings->GetInt("videoscreen.cmsmode") == CMS_MODE_PROFILE;
+    if (needsIcc)
+      target_frame.icc = m_iccManager.m_icc;
 
     pl_color_repr target_repr = {};
     target_repr.sys = PL_COLOR_SYSTEM_RGB;

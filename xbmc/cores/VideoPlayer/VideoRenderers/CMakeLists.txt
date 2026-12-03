@@ -58,8 +58,10 @@ endif()
 
 if(TARGET ${APP_NAME_LC}::Libplacebo)
   list(APPEND SOURCES LibplaceboRenderer.cpp
+                      Placebo/IccManager.cpp
                       Placebo/PlaceboAV.c)
-  list(APPEND HEADERS LibplaceboRenderer.h)
+  list(APPEND HEADERS LibplaceboRenderer.h
+                      Placebo/IccManager.h)
 endif()
 
 core_add_library(videorenderers)

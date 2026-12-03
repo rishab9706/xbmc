@@ -1,0 +1,34 @@
+/*
+ *  Copyright (C) 2005-2026 Team Kodi
+ *  This file is part of Kodi - https://kodi.tv
+ *
+ *  SPDX-License-Identifier: GPL-2.0-or-later
+ *  See LICENSES/README.md for more information.
+ */
+
+#pragma once
+
+#include <libplacebo/shaders/icc.h>
+
+namespace Placebo
+{
+class CIccManager
+{
+public:
+  CIccManager() = default;
+  ~CIccManager() { Close(); };
+
+  void Init(pl_log log); // Log obj should be managed externally
+  void Update(pl_log log);
+  void Close();
+  void SetCache(pl_cache cache);
+
+  pl_icc_object m_icc = nullptr;
+
+private:
+  pl_icc_profile m_iccProfile = {};
+  pl_icc_params m_iccParams = pl_icc_default_params;
+  std::string m_iccPath = {};
+  int m_iccLutSize = {};
+};
+} // namespace
