@@ -24,6 +24,7 @@ DEPENDS = \
   libplist \
   libpng \
   libshairplay \
+  libtasn1 \
   libusb \
   libxml2 \
   nettle \
@@ -157,7 +158,7 @@ ffmpeg: $(ICONV) $(ZLIB) bzip2 openssl dav1d $(LIBVA)
 fontconfig: freetype2 expat $(ICONV) $(LIBUUID)
 freetype2: bzip2 harfbuzz $(ZLIB)
 gettext: $(ICONV)
-gnutls: nettle $(ZLIB)
+gnutls: nettle libtasn1 $(ZLIB)
 harfbuzz: freetype2-noharfbuzz $(ICONV)
 libaacs: libgcrypt libgpg-error
 libass: fontconfig fribidi harfbuzz freetype2 $(ICONV)
@@ -174,7 +175,7 @@ libplist: $(ZLIB)
 libpng: $(ZLIB)
 libva: libdrm $(LIBVA_DEPS)
 libxml2: $(ZLIB)
-libzip: bzip2 gnutls $(ZLIB)
+libzip: bzip2 $(ZLIB)
 mariadb: openssl $(ICONV) $(ZLIB) zstd
 mesa: libdrm $(MESA_DEPS) $(ZLIB)
 nettle: gmp
@@ -182,11 +183,10 @@ openssl: $(ZLIB)
 python3: expat gettext libxml2 sqlite3 openssl libffi bzip2 xz $(ICONV)
 pythonmodule-pil: bzip2 $(PYMODULE_DEPS) $(ZLIB) libjpeg-turbo libpng freetype2 python3
 pythonmodule-pycryptodome: $(PYMODULE_DEPS) python3
-samba-gplv3: gnutls $(ZLIB)
+samba-gplv3: gnutls $(ZLIB) $(ICONV)
 taglib: utf8-cpp $(ZLIB)
 wayland: expat libffi
 waylandpp: wayland $(WAYLANDPP_DEPS)
-xz: gettext
 
 .installed-$(PLATFORM): $(DEPENDS)
 	touch $@

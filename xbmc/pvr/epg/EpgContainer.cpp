@@ -10,6 +10,7 @@
 
 #include "ServiceBroker.h"
 #include "addons/kodi-dev-kit/include/kodi/c-api/addon-instance/pvr/pvr_channels.h" // PVR_CHANNEL_INVALID_UID
+#include "pvr/PVRCachedImages.h"
 #include "pvr/PVRManager.h"
 #include "pvr/epg/Epg.h"
 #include "pvr/epg/EpgChannelData.h"
@@ -31,7 +32,9 @@
 #include <memory>
 #include <mutex>
 #include <numeric>
+#include <optional>
 #include <ranges>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -176,17 +179,6 @@ void CPVREpgContainer::OnWake()
 
 void CPVREpgContainer::Unload()
 {
-  {
-    std::unique_lock lock(m_updateRequestsLock);
-    m_updateRequests.clear();
-  }
-
-  {
-    std::unique_lock lock(m_epgTagChangesLock);
-    m_epgTagChanges.clear();
-    m_epgTagChangesIndex.clear();
-  }
-
   std::vector<std::shared_ptr<CPVREpg>> epgs;
   {
     std::unique_lock lock(m_critSection);
@@ -211,6 +203,26 @@ void CPVREpgContainer::Unload()
     epg->Events().Unsubscribe(this);
     epg->RemovedFromContainer();
   }
+}
+
+void CPVREpgContainer::DiscardQueuedChanges(int clientId)
+{
+  {
+    std::unique_lock lock(m_updateRequestsLock);
+    std::erase_if(m_updateRequests, [clientId](const CEpgUpdateRequest& request)
+                  { return request.GetClientID() == clientId; });
+  }
+
+  std::unique_lock lock(m_epgTagChangesLock);
+  std::erase_if(m_epgTagChangesIndex,
+                [clientId](const auto& entry) { return std::get<0>(entry.first) == clientId; });
+  const size_t discarded =
+      std::erase_if(m_epgTagChanges, [clientId](const CEpgTagStateChange& change)
+                    { return change.GetTag()->ClientID() == clientId; });
+
+  if (discarded > 0)
+    CLog::LogFC(LOGDEBUG, LOGEPG, "Discarded {} queued epg event changes of client {}.", discarded,
+                clientId);
 }
 
 void CPVREpgContainer::Notify(const PVREvent& event)
@@ -1013,14 +1025,22 @@ int CPVREpgContainer::CleanupCachedImages()
     return 0;
   }
 
+  const std::optional<std::set<int>> epgIdsWithImages =
+      CPVRCachedImages::GetOwnerIds(CPVREpgInfoTag::IMAGE_OWNER_PATTERN);
+  if (!epgIdsWithImages)
+    return 0;
+
   // Processing can take some time. Do not block.
   m_critSection.lock();
   const std::map<int, std::shared_ptr<CPVREpg>> epgIdToEpgMap = m_epgIdToEpgMap;
   m_critSection.unlock();
 
   int cleanedImages = 0;
-  for (const auto& [_, epg] : epgIdToEpgMap)
+  for (const auto& [epgId, epg] : epgIdToEpgMap)
   {
+    if (!epgIdsWithImages->contains(epgId))
+      continue;
+
     // With thousands of channels this takes minutes, and PVR manager can't stop until it returns
     if (!CServiceBroker::GetPVRManager().IsStarted())
       break;

@@ -122,6 +122,33 @@ std::string GetExtrasFolder(std::string_view directory, const std::string& path)
   return {};
 }
 
+/*!
+ * \brief The name of the folder a movie is named by when folder names are used, the folder
+ *        CFileItem::GetMovieName(true) takes its title from. Unlike that title, the name is only
+ *        decoded where the path is URL encoded, so that a '+' in it, as in an attribute's value,
+ *        stays a '+'.
+ */
+std::string GetMovieFolderName(const CFileItem& item)
+{
+  std::string path{item.GetPath()};
+  if (URIUtils::IsStack(path))
+  {
+    // A stack is named by the folder of its title
+    path = CStackDirectory::GetStackTitlePath(path);
+    if (path.empty() || URIUtils::IsStack(path))
+      return {};
+    path = CFileItem{URIUtils::GetDirectory(path), true}.GetBaseMoviePath(true);
+  }
+  else
+    path = item.GetBaseMoviePath(true);
+
+  URIUtils::RemoveSlashAtEnd(path);
+  std::string name{URIUtils::GetFileName(path)};
+  if (URIUtils::HasEncodedFilename(CURL{path}))
+    name = CURL::Decode(name);
+  return name;
+}
+
 //! \brief The grouping of similar videos setting, for logging
 const char* SimilarVideoScanActionToStr(SimilarVideoScanAction action)
 {
@@ -162,6 +189,8 @@ CVideoInfoScanner::CVideoInfoScanner()
   : m_advancedSettings(CServiceBroker::GetSettingsComponent()->GetAdvancedSettings())
 {
   m_scanAll = false;
+  // What a scan writes comes from NFO files, or the record an item had before
+  m_database.SetAnnounceFileChanges(false);
 
   const auto settings = CServiceBroker::GetSettingsComponent()->GetSettings();
 
@@ -1530,6 +1559,38 @@ CVideoInfoScanner::~CVideoInfoScanner()
     return true;
   }
 
+  // Gives an nfo entry after the first of a stacked movie a file of its own: the stack with the
+  // playlists the entry records for its parts, or the one playlist it records of the stack's only
+  // bluray, as an extra or a version on that disc. Returns false where the entry records neither,
+  // or the playlist could be on more than one disc, as it would then take the stack's own file.
+  bool PlaceStackEntry(CFileItem* item,
+                       const std::string& stackPath,
+                       const std::vector<XFILE::StackPartPlaylist>& stackParts,
+                       int playlist)
+  {
+    item->SetDynPath(stackPath);
+    item->GetVideoInfoTag()->SetFileNameAndPath(stackPath);
+    if (!stackParts.empty())
+    {
+      if (!ApplyStackParts(item, stackParts))
+        return false;
+      ResolveBlurayStack(item, false);
+      return true;
+    }
+    if (playlist < 0)
+      return false;
+
+    std::vector<std::string> paths;
+    if (!CStackDirectory::GetPaths(stackPath, paths) || std::ranges::count_if(paths, IsBluray) != 1)
+      return false;
+
+    const std::string path{
+        URIUtils::GetBlurayPlaylistPath(*std::ranges::find_if(paths, IsBluray), playlist)};
+    item->SetDynPath(path);
+    item->GetVideoInfoTag()->SetFileNameAndPath(path);
+    return true;
+  }
+
   // Populates CFileItemList items with every candidate (version) bluray playlist found for item (if any).
   // item is updated in place to the first (main) playlist; any further items are additional playlists presumed to
   // be other versions of the same movie (only populated when returned by CDiscDirectoryHelper when
@@ -1652,21 +1713,17 @@ CVideoInfoScanner::~CVideoInfoScanner()
     //! available filesystem characters. ex. "directors cut" in file name vs "Director's Cut"
     std::string editionFromFilename{filenameAttributes.GetEdition()};
 
-    // Neither a disc nor a stack may have a filename that says anything about the movie, so when
-    // each movie is in its own folder the edition is taken from the folder name instead - either
-    // as an attribute pair (ex. "[edition=Director's Cut]") or, failing that, as an edition name
-    // spelt out in the folder name itself
-    if (const std::string & path{pItem->GetPath()}; editionFromFilename.empty() &&
-                                                    (bDirNames || m_useFolderNames) &&
-                                                    (URIUtils::IsStack(path) || IsDisc(path)))
+    // When each movie is in its own folder an edition the filename doesn't give is taken from the
+    // folder name instead, as an attribute pair (ex. "[edition=Director's Cut]"). Neither a disc
+    // nor a stack may have a filename that says anything about the movie, so for those an edition
+    // name spelt out in the folder's title is also looked for.
+    if (const bool discOrStack{URIUtils::IsStack(pItem->GetPath()) || IsDisc(pItem->GetPath())};
+        editionFromFilename.empty() && (bDirNames || (m_useFolderNames && discOrStack)))
     {
-      if (const std::string folderName{pItem->GetMovieName(true)}; !folderName.empty())
-      {
-        const CFilenameAttributes folderAttributes(folderName, &m_regexpCache);
-        editionFromFilename = folderAttributes.GetEdition();
-        if (editionFromFilename.empty())
-          editionFromFilename = GetEditionFromFolderName(folderName);
-      }
+      editionFromFilename =
+          CFilenameAttributes(GetMovieFolderName(*pItem), &m_regexpCache).GetEdition();
+      if (editionFromFilename.empty() && discOrStack)
+        editionFromFilename = GetEditionFromFolderName(pItem->GetMovieName(true));
     }
 
     // Handle sets, filename-derived edition, bluray playlist(s) (if any) and add to the library
@@ -1734,6 +1791,10 @@ CVideoInfoScanner::~CVideoInfoScanner()
                            item.GetVideoInfoTag()->GetAssetInfo().GetType() !=
                                VideoAssetType::UNKNOWN};
 
+      // The entries after the first are placed from the stack the scan found
+      const std::string stackPath{URIUtils::IsStack(item.GetDynPath()) ? item.GetDynPath()
+                                                                       : std::string{}};
+
       // Refreshing the recorded playlists gives the durations, and so the stack times, that the
       // nfo does not hold. A part the nfo records no playlist for stays the disc.
       if (URIUtils::IsStack(item.GetDynPath()) && ApplyStackParts(&item, loader->GetStackParts()))
@@ -1784,6 +1845,9 @@ CVideoInfoScanner::~CVideoInfoScanner()
       if (tag->IsDefaultVideoVersion())
         defaultVersionFileId = tag->m_iFileId; // Updated in AddMovie()
 
+      // The files of the movie and of the entries placed on its stack
+      std::set<std::string> stackEntryFiles{item.GetDynPath()};
+
       // Look for versions and extras (ie. subsequent <movie> entries in the .nfo file), each
       // marked by its <videoassettype>. Reuse the loader.
       int index{1};
@@ -1812,6 +1876,18 @@ CVideoInfoScanner::~CVideoInfoScanner()
           item.SetProperty(ITEM::PROPERTY::BLURAY_PLAYLIST, playlist);
         else
           item.ClearProperty(ITEM::PROPERTY::BLURAY_PLAYLIST);
+
+        // A file holds one version or extra, so an entry of a stack is skipped where it would be
+        // left with the stack's file, or placed on the file of the movie or of an entry before it,
+        // as where the only part its playlists differ on has left the stack
+        if (!stackPath.empty() && (!PlaceStackEntry(&item, stackPath, loader->GetStackParts(),
+                                                    loader->GetBlurayPlaylist()) ||
+                                   !stackEntryFiles.emplace(item.GetDynPath()).second))
+        {
+          CLog::LogF(LOGDEBUG, "Entry {} of the nfo of {} records no file of its own - skipped",
+                     index, CURL::GetRedacted(stackPath));
+          continue;
+        }
 
         // Keep properties only if advancedsettings.xml says so
         if (!m_advancedSettings->m_bVideoLibraryImportWatchedState)
@@ -2028,17 +2104,25 @@ CVideoInfoScanner::~CVideoInfoScanner()
 
     InfoRet ret = OnProcessSeriesFolder(files, scraper, useLocal, showInfo, progress);
 
-    if (ret == InfoRet::ADDED)
+    // A show just added was written with its season art
+    if (ret == InfoRet::ADDED && !alreadyHasArt)
     {
       KODI::ART::SeasonsArtwork seasonArt;
       m_database.GetTvShowSeasonArt(showID, seasonArt);
 
-      const bool updateSeasonArt{
-          alreadyHasArt ||
-          std::ranges::any_of(seasonArt, [](const auto& i) { return i.second.empty(); })};
-      if (updateSeasonArt)
+      // Only a season of the show's episodes asks the scraper for art again: the row for all
+      // seasons, and a season without episodes, often have none to be had
+      EpisodeFileMap episodes;
+      m_database.GetEpisodeMap(static_cast<int>(showID), episodes);
+      std::set<int> seasonsOfEpisodes;
+      for (const auto& [_, episode] : episodes)
+        seasonsOfEpisodes.insert(episode.season);
+      if (std::ranges::any_of(seasonArt, [](const auto& i) { return i.second.empty(); }))
       {
-        if (!alreadyHasArt && !item->IsPlugin())
+        const bool seasonOfEpisodesWithoutArt{std::ranges::any_of(
+            seasonArt, [&seasonsOfEpisodes](const auto& i)
+            { return i.second.empty() && seasonsOfEpisodes.contains(i.first); })};
+        if (!item->IsPlugin() && seasonOfEpisodesWithoutArt)
         {
           CVideoInfoTag tag{showInfo};
           scraper->GetArtwork(tag); // Can alter other fields in the tag
@@ -2774,6 +2858,8 @@ CVideoInfoScanner::~CVideoInfoScanner()
       // Announce() copies the item before it returns, so it is lent here rather than copied twice
       CServiceBroker::GetAnnouncementManager()->Announce(
           ANNOUNCEMENT::VideoLibraryEvent{ANNOUNCEMENT::EVENT::LIBRARY::Update{
+              .type = movieDetails.GetMediaType(),
+              .id = movieDetails.m_iDbId,
               .item = std::shared_ptr<const CFileItem>(pItem, [](const CFileItem*) {}),
               .transaction = m_bRunning,
               .added = true}});

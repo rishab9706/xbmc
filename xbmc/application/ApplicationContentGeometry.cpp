@@ -49,11 +49,11 @@ float GuiShapeAspect()
 }
 
 //! \brief What is on the screen when nothing is playing: a ratio, no rectangle.
-EffectiveGeometry AtRestGeometry()
+EffectiveGeometry AtRestGeometry(float atRestAspect)
 {
   EffectiveGeometry gui;
   const float guiShape{GuiShapeAspect()};
-  gui.aspect = guiShape > 0.0f ? guiShape : ContentGeometryAtRestFromSettings();
+  gui.aspect = guiShape > 0.0f ? guiShape : atRestAspect;
   gui.label = CAspectRatioVocabulary::Label(gui.aspect);
   gui.name = CAspectRatioVocabulary::Name(gui.aspect);
   gui.source = GeometrySource::Container;
@@ -104,7 +104,7 @@ void CApplicationContentGeometry::SetFileInputs(const ContentGeometryLookup& cac
     m_pending = {};
 
     m_haveStream = false;
-    m_current = AtRestGeometry();
+    m_current = AtRestGeometry(AtRestAspect());
 
     m_carryRaster = true;
   }
@@ -151,6 +151,11 @@ float CApplicationContentGeometry::RasterAspect() const
   return RasterAspectFromSettings();
 }
 
+float CApplicationContentGeometry::AtRestAspect() const
+{
+  return ContentGeometryAtRest(RasterAspect());
+}
+
 OsdPlacement CApplicationContentGeometry::OsdPlacementInForce() const
 {
   {
@@ -172,7 +177,10 @@ void CApplicationContentGeometry::RefreshOsdPlacement()
                        std::memory_order_relaxed);
 }
 
-void CApplicationContentGeometry::SetLive(const CRectInt& rect, bool varies)
+void CApplicationContentGeometry::SetLive(const CRectInt& rect,
+                                          bool varies,
+                                          float frameCorrection,
+                                          float pixelRatio)
 {
   {
     std::unique_lock lock(m_section);
@@ -183,6 +191,8 @@ void CApplicationContentGeometry::SetLive(const CRectInt& rect, bool varies)
         varies || (m_inputs.cached.HasRecord() && m_inputs.cached.record.Varies());
     m_inputs.live.hasReading = true;
     m_inputs.hasLive = true;
+    m_inputs.liveFrameCorrection = frameCorrection;
+    m_inputs.livePixelRatio = pixelRatio;
   }
 
   Refresh();
@@ -194,6 +204,8 @@ void CApplicationContentGeometry::ClearLive()
     std::unique_lock lock(m_section);
     m_inputs.live = {};
     m_inputs.hasLive = false;
+    m_inputs.liveFrameCorrection = 1.0f;
+    m_inputs.livePixelRatio = 1.0f;
   }
 
   Refresh();
@@ -207,7 +219,7 @@ void CApplicationContentGeometry::RefreshAtRest()
       return;
   }
 
-  Set(AtRestGeometry());
+  Set(AtRestGeometry(AtRestAspect()));
 }
 
 void CApplicationContentGeometry::OnSettingChanged(const std::shared_ptr<const CSetting>& setting)
@@ -250,16 +262,16 @@ void CApplicationContentGeometry::Refresh()
       std::unique_lock lock(m_section);
       m_haveStream = false;
     }
-    Set(AtRestGeometry());
+    Set(AtRestGeometry(AtRestAspect()));
     return;
   }
 
   const CVideoSettings videoSettings = appPlayer->GetVideoSettings();
 
-  // Gathered before the section is taken: none of it depends on what the section guards, and
-  // the settings store has a lock of its own.
+  // Gathered before the section is taken: the settings store has a lock of its own, and the
+  // shape at rest takes the section for itself.
   const VariableGeometryPolicy policy = ContentGeometryPolicyFromSettings();
-  const float atRestAspect = ContentGeometryAtRestFromSettings();
+  const float atRestAspect = AtRestAspect();
   const int videoStream = appPlayer->GetVideoStream();
 
   EffectiveGeometry resolved;
@@ -314,7 +326,7 @@ void CApplicationContentGeometry::Clear()
 
   ApplyRaster();
 
-  Set(AtRestGeometry());
+  Set(AtRestGeometry(AtRestAspect()));
 }
 
 void CApplicationContentGeometry::ApplyRaster()

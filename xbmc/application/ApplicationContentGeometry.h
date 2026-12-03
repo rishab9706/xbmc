@@ -35,7 +35,9 @@ public:
   void Refresh();
 
   //! \brief Take a reading confirmed during playback, in coded space, and serve it.
-  void SetLive(const CRectInt& rect, bool varies);
+  //! \p frameCorrection and \p pixelRatio are what it was judged through, as
+  //! GeometryInputs holds them.
+  void SetLive(const CRectInt& rect, bool varies, float frameCorrection, float pixelRatio);
 
   //! \brief Leaves the stored inputs to answer as they did before playback.
   void ClearLive();
@@ -54,6 +56,9 @@ public:
 
   //! \brief The raster in force, the override before the setting. Zero means the display's own.
   float RasterAspect() const;
+
+  //! \brief The shape the room rests at with RasterAspect() in force.
+  float AtRestAspect() const;
 
   //! \brief Where the OSD is laid out, the override taking precedence over the setting.
   KODI::VIDEO::GEOMETRY::OsdPlacement OsdPlacementInForce() const;

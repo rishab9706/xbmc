@@ -1455,6 +1455,15 @@ constexpr std::array<InfoMap, 10> weather = {{
 ///     @return **True** if Kodi is running in standalone mode.
 ///     <p>
 ///   }
+///   \table_row3{   <b>`System.IsRTL`</b>,
+///                  \anchor System_IsRTL
+///                  _boolean_,
+///     @return **True** if the interface language is written right to left
+///     (e.g. Hebrew\, Arabic\, Persian).
+///     <p><hr>
+///     @skinning_v23 **[New Boolean Condition]** \link System_IsRTL `System.IsRTL`\endlink
+///     <p>
+///   }
 ///   \table_row3{   <b>`System.IsFullscreen`</b>,
 ///                  \anchor System_IsFullscreen
 ///                  _boolean_,
@@ -2058,7 +2067,7 @@ constexpr std::array<InfoMap, 10> weather = {{
 ///     <p>
 ///   }
 // clang-format off
-constexpr std::array<InfoMap, 76> system_labels = {{
+constexpr std::array<InfoMap, 77> system_labels = {{
     {"hasnetwork",              SYSTEM_ETHERNET_LINK_ACTIVE},
     {"hasmediadvd",             SYSTEM_MEDIA_DVD},
     {"hasmediaaudiocd",         SYSTEM_MEDIA_AUDIO_CD},
@@ -2073,6 +2082,7 @@ constexpr std::array<InfoMap, 76> system_labels = {{
     {"ismaster",                SYSTEM_ISMASTER},
     {"isfullscreen",            SYSTEM_ISFULLSCREEN},
     {"isstandalone",            SYSTEM_ISSTANDALONE},
+    {"isrtl",                   SYSTEM_IS_RTL},
     {"loggedon",                SYSTEM_LOGGEDON},
     {"showexitbutton",          SYSTEM_SHOW_EXIT_BUTTON},
     {"canpowerdown",            SYSTEM_CAN_POWERDOWN},
@@ -12448,21 +12458,23 @@ bool CGUIInfoManager::GetMultiInfoBool(const CGUIInfo& info,
         { // conditional string
           compare = info.GetData3();
         }
-        StringUtils::ToLower(compare);
 
         std::string label;
         if (item && item->IsFileItem() && IsListItemInfo(info.GetData1()))
           label = GetItemImage(item, contextWindow, info.GetData1());
         else
           label = GetImage(info.GetData1(), contextWindow);
-        StringUtils::ToLower(label);
 
         if (condition == STRING_STARTS_WITH)
-          bReturn = StringUtils::StartsWith(label, compare);
+          bReturn = StringUtils::StartsWithNoCase(label, compare);
         else if (condition == STRING_ENDS_WITH)
-          bReturn = StringUtils::EndsWith(label, compare);
+          bReturn = StringUtils::EndsWithNoCase(label, compare);
         else if (condition == STRING_CONTAINS)
+        {
+          StringUtils::ToLower(compare);
+          StringUtils::ToLower(label);
           bReturn = label.find(compare) != std::string::npos;
+        }
         else
           bReturn = StringUtils::EqualsNoCase(label, compare);
         break;

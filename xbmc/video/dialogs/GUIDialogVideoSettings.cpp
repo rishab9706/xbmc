@@ -13,13 +13,12 @@
 #include "addons/Skin.h"
 #include "application/ApplicationComponents.h"
 #include "application/ApplicationPlayer.h"
-#include "dialogs/GUIDialogYesNo.h"
+#include "cores/VideoSettings.h"
 #include "guilib/GUIComponent.h"
 #include "guilib/GUIWindowManager.h"
 #include "profiles/ProfileManager.h"
 #include "resources/LocalizeStrings.h"
 #include "resources/ResourcesComponent.h"
-#include "settings/MediaSettings.h"
 #include "settings/Settings.h"
 #include "settings/SettingsComponent.h"
 #include "settings/lib/Setting.h"
@@ -28,16 +27,15 @@
 #include "utils/StringUtils.h"
 #include "utils/Variant.h"
 #include "utils/log.h"
-#include "video/VideoDatabase.h"
 #include "video/VideoStreamSelect.h"
 #include "video/ViewModeSettings.h"
+#include "video/guilib/VideoGUIUtils.h"
 #include "windowing/WinSystem.h"
 
 #include <cmath>
 #include <utility>
 
 #define SETTING_VIDEO_VIEW_MODE           "video.viewmode"
-#define SETTING_VIDEO_ZOOM                "video.zoom"
 #define SETTING_VIDEO_PIXEL_RATIO         "video.pixelratio"
 #define SETTING_VIDEO_BRIGHTNESS          "video.brightness"
 #define SETTING_VIDEO_CONTRAST            "video.contrast"
@@ -122,11 +120,10 @@ void CGUIDialogVideoSettings::OnSettingChanged(const std::shared_ptr<const CSett
     int value = std::static_pointer_cast<const CSettingInt>(setting)->GetValue();
     const CVideoSettings vs = appPlayer->GetVideoSettings();
 
-    appPlayer->SetRenderViewMode(value, vs.m_CustomZoomAmount, vs.m_CustomPixelRatio,
-                                 vs.m_CustomVerticalShift, vs.m_CustomNonLinStretch);
+    appPlayer->SetRenderViewMode(value, vs.m_CustomPixelRatio, vs.m_CustomVerticalShift,
+                                 vs.m_CustomNonLinStretch);
 
     m_viewModeChanged = true;
-    GetSettingsManager()->SetNumber(SETTING_VIDEO_ZOOM, static_cast<double>(vs.m_CustomZoomAmount));
     GetSettingsManager()->SetNumber(SETTING_VIDEO_PIXEL_RATIO,
                                     static_cast<double>(vs.m_CustomPixelRatio));
     GetSettingsManager()->SetNumber(SETTING_VIDEO_VERTICAL_SHIFT,
@@ -134,15 +131,11 @@ void CGUIDialogVideoSettings::OnSettingChanged(const std::shared_ptr<const CSett
     GetSettingsManager()->SetBool(SETTING_VIDEO_NONLIN_STRETCH, vs.m_CustomNonLinStretch);
     m_viewModeChanged = false;
   }
-  else if (settingId == SETTING_VIDEO_ZOOM ||
-           settingId == SETTING_VIDEO_VERTICAL_SHIFT ||
-           settingId == SETTING_VIDEO_PIXEL_RATIO ||
+  else if (settingId == SETTING_VIDEO_VERTICAL_SHIFT || settingId == SETTING_VIDEO_PIXEL_RATIO ||
            settingId == SETTING_VIDEO_NONLIN_STRETCH)
   {
     CVideoSettings vs = appPlayer->GetVideoSettings();
-    if (settingId == SETTING_VIDEO_ZOOM)
-      vs.m_CustomZoomAmount = static_cast<float>(std::static_pointer_cast<const CSettingNumber>(setting)->GetValue());
-    else if (settingId == SETTING_VIDEO_VERTICAL_SHIFT)
+    if (settingId == SETTING_VIDEO_VERTICAL_SHIFT)
       vs.m_CustomVerticalShift = static_cast<float>(std::static_pointer_cast<const CSettingNumber>(setting)->GetValue());
     else if (settingId == SETTING_VIDEO_PIXEL_RATIO)
       vs.m_CustomPixelRatio = static_cast<float>(std::static_pointer_cast<const CSettingNumber>(setting)->GetValue());
@@ -154,8 +147,8 @@ void CGUIDialogVideoSettings::OnSettingChanged(const std::shared_ptr<const CSett
     if (GetSettingsManager()->GetInt(SETTING_VIDEO_VIEW_MODE) != ViewModeCustom)
       GetSettingsManager()->SetInt(SETTING_VIDEO_VIEW_MODE, ViewModeCustom);
     else
-      appPlayer->SetRenderViewMode(vs.m_ViewMode, vs.m_CustomZoomAmount, vs.m_CustomPixelRatio,
-                                   vs.m_CustomVerticalShift, vs.m_CustomNonLinStretch);
+      appPlayer->SetRenderViewMode(vs.m_ViewMode, vs.m_CustomPixelRatio, vs.m_CustomVerticalShift,
+                                   vs.m_CustomNonLinStretch);
   }
   else if (settingId == SETTING_VIDEO_POSTPROCESS)
   {
@@ -280,31 +273,13 @@ void CGUIDialogVideoSettings::OnSettingAction(const std::shared_ptr<const CSetti
 
 bool CGUIDialogVideoSettings::Save()
 {
-  const std::shared_ptr<CProfileManager> profileManager = CServiceBroker::GetSettingsComponent()->GetProfileManager();
-
-  if (profileManager->GetMasterProfile().getLockMode() != LockMode::EVERYONE &&
-      !g_passwordManager.CheckSettingLevelLock(::SettingLevel::Expert))
-    return true;
-
-  // prompt user if they are sure
-  if (CGUIDialogYesNo::ShowAndGetInput(CVariant(12376), CVariant(12377)))
-  { // reset the settings
-    CVideoDatabase db;
-    if (!db.Open())
-      return true;
-    db.EraseAllVideoSettings();
-    db.Close();
-
-    const auto& components = CServiceBroker::GetAppComponents();
-    const auto appPlayer = components.GetComponent<CApplicationPlayer>();
-
-    CMediaSettings::GetInstance().GetDefaultVideoSettings() = appPlayer->GetVideoSettings();
-    CMediaSettings::GetInstance().GetDefaultVideoSettings().m_SubtitleStream = -1;
-    CMediaSettings::GetInstance().GetDefaultVideoSettings().m_AudioStream = -1;
-    CMediaSettings::GetInstance().GetDefaultVideoSettings().ClearDeclaredAspect();
-    CServiceBroker::GetSettingsComponent()->GetSettings()->Save();
-  }
-
+  KODI::VIDEO::UTILS::MakeVideoSettingsDefault(
+      [](CVideoSettings& defaults)
+      {
+        defaults.m_SubtitleStream = -1;
+        defaults.m_AudioStream = -1;
+        defaults.ClearDeclaredAspect();
+      });
   return true;
 }
 
@@ -440,9 +415,6 @@ void CGUIDialogVideoSettings::InitializeSettings()
   {
     AddList(groupVideo, SETTING_VIDEO_VIEW_MODE, 629, SettingLevel::Basic, videoSettings.m_ViewMode, CViewModeSettings::ViewModesFiller, 629);
   }
-  if (appPlayer->Supports(RENDERFEATURE_ZOOM))
-    AddSlider(groupVideo, SETTING_VIDEO_ZOOM, 216, SettingLevel::Basic,
-              videoSettings.m_CustomZoomAmount, "{:2.2f}", 0.5f, 0.01f, 2.0f, 216, usePopup);
   if (appPlayer->Supports(RENDERFEATURE_VERTICAL_SHIFT))
     AddSlider(groupVideo, SETTING_VIDEO_VERTICAL_SHIFT, 225, SettingLevel::Basic,
               videoSettings.m_CustomVerticalShift, "{:2.2f}", -2.0f, 0.01f, 2.0f, 225, usePopup);
