@@ -62,6 +62,18 @@ struct EdgeInsets
   EdgeInsets(float l, float t, float r, float b);
 };
 
+namespace KODI::WINDOWING
+{
+
+//! \brief Pixel aspect ratio of a \p width x \p height mode on an output whose physical size
+//! is \p widthMm x \p heightMm.
+//!
+//! Physical sizes are reported in whole millimetres, so the ratio carries a rounding error. A
+//! ratio that the rounding error can explain is returned as exactly 1.0.
+float PixelRatioFromPhysicalSize(int width, int height, int widthMm, int heightMm);
+
+} // namespace KODI::WINDOWING
+
 //! @brief Provide info of a resolution
 struct RESOLUTION_INFO
 {

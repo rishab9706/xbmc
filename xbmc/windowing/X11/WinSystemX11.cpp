@@ -25,6 +25,7 @@
 #include "utils/TimeUtils.h"
 #include "utils/log.h"
 #include "windowing/GraphicContext.h"
+#include "windowing/Resolution.h"
 
 #include <memory>
 #include <mutex>
@@ -404,10 +405,8 @@ void CWinSystemX11::UpdateResolutions()
         res.iScreenHeight = mode.w;
       }
 
-      if (mode.h > 0 && mode.w > 0 && out->hmm > 0 && out->wmm > 0)
-        res.fPixelRatio = ((float)out->wmm/(float)mode.w) / (((float)out->hmm/(float)mode.h));
-      else
-        res.fPixelRatio = 1.0f;
+      res.fPixelRatio = KODI::WINDOWING::PixelRatioFromPhysicalSize(mode.w, mode.h, out->wmm,
+                                                                    out->hmm);
 
       CLog::Log(LOGINFO, "Pixel Ratio: {:f}", res.fPixelRatio);
 
@@ -437,11 +436,8 @@ bool CWinSystemX11::HasCalibration(const RESOLUTION_INFO &resInfo)
   if (resInfo.iWidth == 0)
     return true;
 
-  float fPixRatio;
-  if (resInfo.iHeight>0 && resInfo.iWidth>0 && out->hmm>0 && out->wmm>0)
-    fPixRatio = ((float)out->wmm/(float)resInfo.iWidth) / (((float)out->hmm/(float)resInfo.iHeight));
-  else
-    fPixRatio = 1.0f;
+  const float fPixRatio = KODI::WINDOWING::PixelRatioFromPhysicalSize(
+      resInfo.iWidth, resInfo.iHeight, out->wmm, out->hmm);
 
   if (resInfo.Overscan.left != 0)
     return true;

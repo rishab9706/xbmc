@@ -59,3 +59,23 @@ TEST(TestResolution, NoDeclarationMeansThePixelsAreTheShape)
   EXPECT_NEAR(plain.fPixelRatio, 1.0f, 0.001f);
   EXPECT_NEAR(plain.DisplayRatio(), 1920.0f / 1080.0f, 0.001f);
 }
+
+// Physical sizes are whole millimetres, so 1920x1080 can still be described by dimensions
+// whose ratio is not exactly 16:9.
+TEST(TestResolution, PhysicalSizeRoundingStillDescribesSquarePixels)
+{
+  EXPECT_FLOAT_EQ(KODI::WINDOWING::PixelRatioFromPhysicalSize(1920, 1080, 521, 293), 1.0f);
+}
+
+// A real correction must survive the rounding allowance.
+TEST(TestResolution, PhysicalSizeRoundingDoesNotHideAnamorphicPixels)
+{
+  EXPECT_NEAR(KODI::WINDOWING::PixelRatioFromPhysicalSize(1440, 1080, 480, 270), 4.0f / 3.0f,
+              0.001f);
+}
+
+// An unknown physical size says nothing about the pixels.
+TEST(TestResolution, UnknownPhysicalSizeNeedsNoCorrection)
+{
+  EXPECT_FLOAT_EQ(KODI::WINDOWING::PixelRatioFromPhysicalSize(1920, 1080, 0, 0), 1.0f);
+}

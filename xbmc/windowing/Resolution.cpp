@@ -19,6 +19,7 @@
 #include "utils/log.h"
 #include "windowing/WinSystem.h"
 
+#include <cmath>
 #include <cstdlib>
 #include <limits>
 
@@ -42,6 +43,26 @@ bool MatchesMode(int width, int height, const RESOLUTION_INFO& info)
 }
 
 } // namespace
+
+namespace KODI::WINDOWING
+{
+
+float PixelRatioFromPhysicalSize(int width, int height, int widthMm, int heightMm)
+{
+  if (width <= 0 || height <= 0 || widthMm <= 0 || heightMm <= 0)
+    return 1.0f;
+
+  const float pixelAspect = static_cast<float>(width) / height;
+  const float physicalAspect = static_cast<float>(widthMm) / heightMm;
+  const float pixelRatio = physicalAspect / pixelAspect;
+
+  // Each physical dimension is reported in whole millimetres, so the ratio can be up to
+  // 1/widthMm + 1/heightMm away from its true value.
+  const float roundingError = 1.0f / widthMm + 1.0f / heightMm;
+  return std::abs(pixelRatio - 1.0f) <= roundingError ? 1.0f : pixelRatio;
+}
+
+} // namespace KODI::WINDOWING
 
 EdgeInsets::EdgeInsets(float l, float t, float r, float b) : left(l), top(t), right(r), bottom(b)
 {
