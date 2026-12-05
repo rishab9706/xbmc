@@ -51,6 +51,8 @@ protected:
   void DeleteTexture(int index) override;
   bool CreateTexture(int index) override;
 
+  EShaderFormat GetShaderFormat() override;
+
   bool m_isVAAPIBuffer = true;
   VAAPI::CVaapiTexturePool m_texturePool;
   VAAPI::CVaapiTexture* m_vaapiTextures[NUM_BUFFERS]{};

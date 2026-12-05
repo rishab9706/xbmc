@@ -168,6 +168,11 @@ bool CRendererPlaceboVAAPI::Supports(ESCALINGMETHOD method) const
   return CPlaceboRendererGL::Supports(method);
 }
 
+EShaderFormat CRendererPlaceboVAAPI::GetShaderFormat()
+{
+  return SHADER_NV12;
+}
+
 bool CRendererPlaceboVAAPI::CreateTexture(int index)
 {
   if (!m_isVAAPIBuffer)
