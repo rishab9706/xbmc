@@ -116,6 +116,17 @@ protected:
     std::vector<uint8_t> doviMetadata;
   };
 
+  struct FrameInfo
+  {
+    double pts;
+    unsigned int field;
+    std::string tonemap;
+    std::string scaler;
+    pl_color_adjustment colorAdjustments;
+    pl_color_space csp;
+    pl_rect2df crop;
+  };
+
   bool Render(unsigned int flags, int renderBuffer);
   bool RenderPlacebo(int renderBuffer, int field);
   void BlitTarget(CRect& dstRect);
@@ -171,6 +182,11 @@ protected:
   bool InitPlacebo();
   void InitCache();
 
+  bool IsFrameEqual(const FrameInfo& a, const FrameInfo& b);
+  void FrameMerge(FrameInfo& a, const FrameInfo& b); // Merges b into a
+  bool MapFrame(pl_frame& frame, CPictureBuffer& buf, unsigned int field, pl_dovi_metadata* dovi);
+  void UpdateRenderParams(pl_render_params& params);
+
   int m_iYUVRenderBuffer = 0;
   int m_NumYUVBuffers = 0;
 
@@ -199,6 +215,7 @@ protected:
   bool m_passthroughHDR = false;
   bool m_hdrFboActive{false};
   double m_pts = 0.0;
+  FrameInfo m_lastFrameInfo = {};
 
   // Placebo Objects
   pl_opengl m_opengl = NULL;
@@ -219,11 +236,14 @@ protected:
   int m_targetWidth = 0;
   int m_targetHeight = 0;
 
-  bool m_renderDirty = true;
-  int m_lastRenderedBuffer = -1;
-  int m_lastRenderedField = -1;
-  CRect m_lastRenderDest;
   unsigned int m_renderAlpha = 255;
+
+  // Render Params
+  pl_render_params m_renderParams = {};
+  pl_color_map_params m_colormapParams = {};
+  pl_dither_params m_ditherParams = {};
+  pl_deinterlace_params m_deinterlaceParams = {};
+  pl_color_adjustment m_colorAdjParams = {};
 
   Placebo::CIccManager m_iccManager = {};
 };

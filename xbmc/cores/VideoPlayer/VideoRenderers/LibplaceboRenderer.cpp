@@ -1033,9 +1033,6 @@ void CPlaceboRendererGL::UnInit()
   m_targetFbo.Cleanup();
   m_targetWidth = 0;
   m_targetHeight = 0;
-  m_renderDirty = true;
-  m_lastRenderedBuffer = -1;
-  m_lastRenderedField = -1;
 
   m_videoFilterShader.reset();
 
@@ -1955,6 +1952,295 @@ void CPlaceboRendererGL::UnBindPbo(CPictureBuffer& buff)
   }
 }
 
+bool CPlaceboRendererGL::IsFrameEqual(const FrameInfo& a, const FrameInfo& b)
+{
+  if (a.pts != b.pts ||
+      a.field != b.field ||
+      !pl_color_space_equal(&a.csp, &b.csp) ||
+      !pl_rect2d_eq(a.crop, b.crop) ||
+      a.scaler != b.scaler ||
+      a.tonemap != b.tonemap ||
+      a.colorAdjustments.brightness != a.colorAdjustments.brightness ||
+      a.colorAdjustments.gamma != a.colorAdjustments.gamma ||
+      a.colorAdjustments.saturation != a.colorAdjustments.saturation ||
+      a.colorAdjustments.contrast != a.colorAdjustments.contrast ||
+      a.colorAdjustments.hue != a.colorAdjustments.hue)
+  {
+    return false;
+  }
+
+  return true;
+}
+
+void CPlaceboRendererGL::FrameMerge(FrameInfo &a, const FrameInfo &b)
+{
+  a.pts = b.pts;
+  a.field = b.field;
+  pl_color_space_merge(&a.csp, &b.csp);
+  a.crop = b.crop;
+  a.scaler = b.scaler;
+  a.tonemap = b.tonemap;
+  a.colorAdjustments = b.colorAdjustments;
+}
+
+bool CPlaceboRendererGL::MapFrame(pl_frame& frame, CPictureBuffer& buf, unsigned int field, pl_dovi_metadata* dovi)
+{
+  // Wrap GL textures as pl_tex
+  pl_tex y_tex = nullptr, u_tex = nullptr, v_tex = nullptr;
+
+  if (IsSemiPlanarFormat(m_format))
+  {
+    // NV12/P010: Y + interleaved UV
+    y_tex = WrapGLTexture(buf.fields[field][0]);
+    u_tex = WrapGLTexture(buf.fields[field][1]);
+  }
+  else if (m_format == AV_PIX_FMT_YUYV422 || m_format == AV_PIX_FMT_UYVY422)
+  {
+    // Packed YUV - treat as single texture with 2 components (Y + UV packed)
+    y_tex = WrapGLTexture(buf.fields[field][0]);
+  }
+  else
+  {
+    // Planar YUV: Y + U + V
+    y_tex = WrapGLTexture(buf.fields[field][0]);
+    u_tex = WrapGLTexture(buf.fields[field][1]);
+    v_tex = WrapGLTexture(buf.fields[field][2]);
+  }
+
+  if (!y_tex)
+  {
+    CLog::Log(LOGERROR, "PlaceboRendererGL: Failed to wrap Y plane texture");
+    return false;
+  }
+
+  // Set up source frame. The crop is relative to the luma plane and is
+  // mapped directly onto the target, so it must describe the visible part of
+  // the source instead of the whole texture.
+  frame.crop = {m_sourceRect.x1, m_sourceRect.y1, m_sourceRect.x2, m_sourceRect.y2};
+
+  if (IsSemiPlanarFormat(m_format))
+  {
+    frame.num_planes = 2;
+    frame.planes[0].texture = y_tex;
+    frame.planes[0].components = 1;
+    frame.planes[0].component_mapping[0] = PL_CHANNEL_Y;
+    frame.planes[1].texture = u_tex;
+    frame.planes[1].components = 2;
+    frame.planes[1].component_mapping[0] = PL_CHANNEL_CB;
+    frame.planes[1].component_mapping[1] = PL_CHANNEL_CR;
+  }
+  else if (m_format == AV_PIX_FMT_YUYV422 || m_format == AV_PIX_FMT_UYVY422)
+  {
+    frame.num_planes = 1;
+    frame.planes[0].texture = y_tex;
+    frame.planes[0].components = 2; // Packed YUV
+    frame.planes[0].component_mapping[0] = 0;
+    frame.planes[0].component_mapping[1] = 1;
+  }
+  else
+  {
+    frame.num_planes = 3;
+    frame.planes[0].texture = y_tex;
+    frame.planes[0].components = 1;
+    frame.planes[0].component_mapping[0] = PL_CHANNEL_Y;
+    frame.planes[1].texture = u_tex;
+    frame.planes[1].components = 1;
+    frame.planes[1].component_mapping[0] = PL_CHANNEL_U;
+    frame.planes[2].texture = v_tex;
+    frame.planes[2].components = 1;
+    frame.planes[2].component_mapping[0] = PL_CHANNEL_V;
+  }
+
+  // Set chroma location
+  switch (CONF_FLAGS_CHROMA_MASK(m_iFlags))
+  {
+    case CONF_FLAGS_CHROMA_CENTER:
+      pl_frame_set_chroma_location(&frame, PL_CHROMA_CENTER);
+      break;
+    case CONF_FLAGS_CHROMA_LEFT:
+      pl_frame_set_chroma_location(&frame, PL_CHROMA_LEFT);
+      break;
+    case CONF_FLAGS_CHROMA_TOPLEFT:
+      pl_frame_set_chroma_location(&frame, PL_CHROMA_TOP_LEFT);
+      break;
+  }
+
+  // Convert color space
+  pl_color_repr repr = {};
+  repr.levels = buf.m_srcFullRange ? PL_COLOR_LEVELS_FULL : PL_COLOR_LEVELS_LIMITED;
+  repr.alpha = PL_ALPHA_NONE;
+  const AVPixFmtDescriptor* desc = av_pix_fmt_desc_get(m_format);
+  if (desc && desc->comp[0].depth > 8)
+  {
+    repr.bits.sample_depth = 16;
+    repr.bits.color_depth = desc->comp[0].depth;
+    repr.bits.bit_shift = desc->comp[0].shift;
+  }
+  repr.sys = pl_system_from_av(buf.m_srcColSpace);
+  if (repr.sys == PL_COLOR_SYSTEM_UNKNOWN)
+  {
+    repr.sys = PL_COLOR_SYSTEM_BT_709;
+  }
+
+  // Colorspace
+  pl_color_space csp = {};
+  csp.primaries = pl_primaries_from_av(buf.m_srcPrimaries);
+  csp.transfer = pl_transfer_from_av(buf.m_srcColTransfer);
+  if (csp.primaries == PL_COLOR_PRIM_UNKNOWN)
+  {
+    csp.primaries = PL_COLOR_PRIM_BT_709;
+  }
+  if (csp.transfer == PL_COLOR_TRC_UNKNOWN)
+  {
+    csp.transfer = PL_COLOR_TRC_BT_1886;
+  }
+
+  // HDR Metadata
+  pl_av_hdr_metadata avHdr = {};
+  if (buf.hasDisplayMetadata)
+  {
+    avHdr.mdm = &buf.displayMetadata;
+  }
+  if (buf.hasLightMetadata)
+  {
+    avHdr.clm = &buf.lightMetadata;
+  }
+  if (buf.hasDynamicMetadata)
+  {
+    avHdr.dhp = &buf.dynamicMetadata;
+  }
+  pl_map_hdr_metadata(&csp.hdr, &avHdr);
+
+  // Dovi Metadata
+  if (!buf.doviMetadata.empty())
+  {
+    pl_map_avdovi_metadata(
+        &csp, &repr, dovi,
+        reinterpret_cast<const AVDOVIMetadata*>(buf.doviMetadata.data()));
+  }
+
+  frame.repr = repr;
+  frame.color = csp;
+  if (field == FIELD_TOP)
+  {
+    frame.first_field = PL_FIELD_TOP;
+  }
+  else if (field == FIELD_BOT)
+  {
+    frame.first_field = PL_FIELD_BOTTOM;
+  }
+  else
+  {
+    frame.field = PL_FIELD_NONE;
+  }
+
+  return true;
+}
+
+void CPlaceboRendererGL::UpdateRenderParams(pl_render_params& params)
+{
+  params = pl_render_default_params;
+  params.border = PL_CLEAR_SKIP;
+
+  // CRenderManager asks for a single field for the render bob and blend
+  // methods. Reconstruct the missing lines of exactly that field.
+  m_deinterlaceParams = pl_deinterlace_default_params;
+  m_deinterlaceParams.algo = PL_DEINTERLACE_BOB;
+  params.deinterlace_params = &m_deinterlaceParams;
+
+  // Dithering
+  m_ditherParams = pl_dither_default_params;
+  if (m_useDithering)
+  {
+    m_ditherParams = {
+      .method = PL_DITHER_BLUE_NOISE,
+      .lut_size = 6,
+      .temporal = false,
+      .transfer = PL_COLOR_TRC_GAMMA22,
+    };
+    params.dither_params = &m_ditherParams;
+  }
+  else 
+  {
+    params.dither_params = NULL;
+  }
+
+  // Scaling
+  params.plane_upscaler = &pl_filter_catmull_rom;
+  params.plane_downscaler = &pl_filter_catmull_rom;
+  params.disable_linear_scaling = true;
+  const pl_filter_config *scaler = nullptr;
+  switch (m_scalingMethod)
+  {
+    case VS_SCALINGMETHOD_LANCZOS3:
+      scaler = &pl_filter_lanczos;
+      break;
+    case VS_SCALINGMETHOD_SPLINE36_FAST:
+      scaler = &pl_filter_spline36;
+      break;
+    case VS_SCALINGMETHOD_CUBIC_CATMULL:
+      scaler = &pl_filter_catmull_rom;
+      break;
+    case VS_SCALINGMETHOD_CUBIC_MITCHELL:
+      scaler = &pl_filter_mitchell;
+      break;
+    case VS_SCALINGMETHOD_LINEAR:
+      scaler = &pl_filter_bilinear;
+      break;
+    default:
+      scaler = &pl_filter_bilinear;
+      break;
+  }
+  params.upscaler = scaler;
+  params.downscaler = scaler;
+
+  // Color adjustments
+  m_colorAdjParams = pl_color_adjustment_neutral;
+  m_colorAdjParams.gamma = CConvertMatrix::GetGammaExponent(m_videoSettings.m_Gamma);
+  m_colorAdjParams.hue = (m_videoSettings.m_Hue - 50.0f) / 50.0f * (float)M_PI;
+  m_colorAdjParams.saturation = m_videoSettings.m_Saturation * 0.02f;
+  m_colorAdjParams.contrast = m_videoSettings.m_Contrast * 0.02f;
+  m_colorAdjParams.brightness = m_videoSettings.m_Brightness * 0.01f - 0.5f;
+  params.color_adjustment = &m_colorAdjParams;
+
+  // Tone mapping
+  m_colormapParams = pl_color_map_default_params;
+  m_colormapParams.metadata = PL_HDR_METADATA_ANY;
+  m_colormapParams.gamut_mapping = &pl_gamut_map_perceptual;
+
+  switch (m_toneMapMethod)
+  {
+  case VS_TONEMAPMETHOD_REINHARD:
+    m_colormapParams.tone_mapping_function = &pl_tone_map_reinhard;
+    break;
+  case VS_TONEMAPMETHOD_ACES:
+    m_colormapParams.tone_mapping_function = &pl_tone_map_spline;
+    break;
+  case VS_TONEMAPMETHOD_HABLE:
+    m_colormapParams.tone_mapping_function = &pl_tone_map_hable;
+    break;
+  case VS_TONEMAPMETHOD_BT2390:
+    m_colormapParams.tone_mapping_function = &pl_tone_map_bt2390;
+    break;
+  case VS_TONEMAPMETHOD_ST2094_10:
+    m_colormapParams.tone_mapping_function = &pl_tone_map_st2094_10;
+    break;
+  case VS_TONEMAPMETHOD_ST2094_40:
+    m_colormapParams.tone_mapping_function = &pl_tone_map_st2094_40;
+    break;
+  case VS_TONEMAPMETHOD_OFF:
+  default:
+    m_colormapParams.tone_mapping_function = &pl_tone_map_clip;
+    break;
+  }
+
+  // Contrast Recovery
+  m_colormapParams.contrast_smoothness = 3.5f;
+  m_colormapParams.contrast_recovery = 0.4f;
+
+  params.color_map_params = &m_colormapParams;
+}
+
 //********************************************************************************************************
 // Libplacebo rendering
 //********************************************************************************************************
@@ -1969,18 +2255,6 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
   if (width <= 0 || height <= 0)
     return false;
 
-  CRect srcRect = {};
-  srcRect.x1 = std::round(m_sourceRect.x1);
-  srcRect.y1 = std::round(m_sourceRect.y1);
-  srcRect.x2 = std::round(m_sourceRect.x2);
-  srcRect.y2 = std::round(m_sourceRect.y2);
-
-  CRect dstRect = {};
-  dstRect.x1 = std::round(m_destRect.x1);
-  dstRect.y1 = std::round(m_destRect.y1);
-  dstRect.x2 = std::round(m_destRect.x2);
-  dstRect.y2 = std::round(m_destRect.y2);
-
   CPictureBuffer& buf = m_buffers[index];
 
   CheckVideoParameters(index);
@@ -1991,163 +2265,34 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
   if (!EnsureRenderTarget())
     return false;
 
+  FrameInfo frameInfo = {};
+  pl_frame frame = {};
+  pl_dovi_metadata dovi = {};
+
+  UpdateRenderParams(m_renderParams);
+  if (!MapFrame(frame, buf, field, &dovi))
+    return false;
+
+  frameInfo.pts = buf.pts;
+  frameInfo.field = field;
+  frameInfo.csp = frame.color;
+  frameInfo.crop = 
+  {
+    .x0 = m_destRect.x1,
+    .y0 = m_destRect.y1,
+    .x1 = m_destRect.x2,
+    .y1 = m_destRect.y2
+  };
+  frameInfo.colorAdjustments = m_colorAdjParams;
+  frameInfo.scaler = m_renderParams.upscaler->name;
+  frameInfo.tonemap = m_renderParams.color_map_params->tone_mapping_function->name;
+
   // The expensive libplacebo passes only need to run when the frame or the
   // geometry changes; repeated vsyncs just re-composite the cached result.
-  const bool needsRender = buf.pts != m_pts || field != FIELD_FULL || m_renderDirty;
+  const bool needsRender = !IsFrameEqual(frameInfo, m_lastFrameInfo);
 
   if (needsRender)
   {
-    // Wrap GL textures as pl_tex
-    pl_tex y_tex = nullptr, u_tex = nullptr, v_tex = nullptr;
-
-    if (IsSemiPlanarFormat(m_format))
-    {
-      // NV12/P010: Y + interleaved UV
-      y_tex = WrapGLTexture(buf.fields[field][0]);
-      u_tex = WrapGLTexture(buf.fields[field][1]);
-    }
-    else if (m_format == AV_PIX_FMT_YUYV422 || m_format == AV_PIX_FMT_UYVY422)
-    {
-      // Packed YUV - treat as single texture with 2 components (Y + UV packed)
-      y_tex = WrapGLTexture(buf.fields[field][0]);
-    }
-    else
-    {
-      // Planar YUV: Y + U + V
-      y_tex = WrapGLTexture(buf.fields[field][0]);
-      u_tex = WrapGLTexture(buf.fields[field][1]);
-      v_tex = WrapGLTexture(buf.fields[field][2]);
-    }
-
-    if (!y_tex)
-    {
-      CLog::Log(LOGERROR, "PlaceboRendererGL: Failed to wrap Y plane texture");
-      return false;
-    }
-
-    // Set up source frame. The crop is relative to the luma plane and is
-    // mapped directly onto the target, so it must describe the visible part of
-    // the source instead of the whole texture.
-    pl_frame frame = {};
-    frame.crop = {srcRect.x1, srcRect.y1, srcRect.x2, srcRect.y2};
-
-    if (IsSemiPlanarFormat(m_format))
-    {
-      frame.num_planes = 2;
-      frame.planes[0].texture = y_tex;
-      frame.planes[0].components = 1;
-      frame.planes[0].component_mapping[0] = PL_CHANNEL_Y;
-      frame.planes[1].texture = u_tex;
-      frame.planes[1].components = 2;
-      frame.planes[1].component_mapping[0] = PL_CHANNEL_CB;
-      frame.planes[1].component_mapping[1] = PL_CHANNEL_CR;
-    }
-    else if (m_format == AV_PIX_FMT_YUYV422 || m_format == AV_PIX_FMT_UYVY422)
-    {
-      frame.num_planes = 1;
-      frame.planes[0].texture = y_tex;
-      frame.planes[0].components = 2; // Packed YUV
-      frame.planes[0].component_mapping[0] = 0;
-      frame.planes[0].component_mapping[1] = 1;
-    }
-    else
-    {
-      frame.num_planes = 3;
-      frame.planes[0].texture = y_tex;
-      frame.planes[0].components = 1;
-      frame.planes[0].component_mapping[0] = PL_CHANNEL_Y;
-      frame.planes[1].texture = u_tex;
-      frame.planes[1].components = 1;
-      frame.planes[1].component_mapping[0] = PL_CHANNEL_U;
-      frame.planes[2].texture = v_tex;
-      frame.planes[2].components = 1;
-      frame.planes[2].component_mapping[0] = PL_CHANNEL_V;
-    }
-
-    // Set chroma location
-    switch (CONF_FLAGS_CHROMA_MASK(m_iFlags))
-    {
-      case CONF_FLAGS_CHROMA_CENTER:
-        pl_frame_set_chroma_location(&frame, PL_CHROMA_CENTER);
-        break;
-      case CONF_FLAGS_CHROMA_LEFT:
-        pl_frame_set_chroma_location(&frame, PL_CHROMA_LEFT);
-        break;
-      case CONF_FLAGS_CHROMA_TOPLEFT:
-        pl_frame_set_chroma_location(&frame, PL_CHROMA_TOP_LEFT);
-        break;
-    }
-
-    // Convert color space
-    pl_color_repr repr = {};
-    repr.levels = buf.m_srcFullRange ? PL_COLOR_LEVELS_FULL : PL_COLOR_LEVELS_LIMITED;
-    repr.alpha = PL_ALPHA_NONE;
-    const AVPixFmtDescriptor* desc = av_pix_fmt_desc_get(m_format);
-    if (desc && desc->comp[0].depth > 8)
-    {
-      repr.bits.sample_depth = 16;
-      repr.bits.color_depth = desc->comp[0].depth;
-      repr.bits.bit_shift = desc->comp[0].shift;
-    }
-    repr.sys = pl_system_from_av(buf.m_srcColSpace);
-    if (repr.sys == PL_COLOR_SYSTEM_UNKNOWN)
-    {
-      repr.sys = PL_COLOR_SYSTEM_BT_709;
-    }
-
-    // Colorspace
-    pl_color_space csp = {};
-    csp.primaries = pl_primaries_from_av(buf.m_srcPrimaries);
-    csp.transfer = pl_transfer_from_av(buf.m_srcColTransfer);
-    if (csp.primaries == PL_COLOR_PRIM_UNKNOWN)
-    {
-      csp.primaries = PL_COLOR_PRIM_BT_709;
-    }
-    if (csp.transfer == PL_COLOR_TRC_UNKNOWN)
-    {
-      csp.transfer = PL_COLOR_TRC_BT_1886;
-    }
-
-    // HDR Metadata
-    pl_av_hdr_metadata avHdr = {};
-    if (buf.hasDisplayMetadata)
-    {
-      avHdr.mdm = &buf.displayMetadata;
-    }
-    if (buf.hasLightMetadata)
-    {
-      avHdr.clm = &buf.lightMetadata;
-    }
-    if (buf.hasDynamicMetadata)
-    {
-      avHdr.dhp = &buf.dynamicMetadata;
-    }
-    pl_map_hdr_metadata(&csp.hdr, &avHdr);
-
-    // Dovi Metadata
-    pl_dovi_metadata dovi = {};
-    if (!buf.doviMetadata.empty())
-    {
-      pl_map_avdovi_metadata(
-          &csp, &repr, &dovi,
-          reinterpret_cast<const AVDOVIMetadata*>(buf.doviMetadata.data()));
-    }
-
-    frame.repr = repr;
-    frame.color = csp;
-    if (field == FIELD_TOP)
-    {
-      frame.first_field = PL_FIELD_TOP;
-    }
-    else if (field == FIELD_BOT)
-    {
-      frame.first_field = PL_FIELD_BOTTOM;
-    }
-    else
-    {
-      frame.field = PL_FIELD_NONE;
-    }
-
     // Render into the offscreen target, which is composited onto the
     // backbuffer below.
     pl_frame target_frame = {};
@@ -2158,8 +2303,8 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
     target_frame.planes[0].component_mapping[1] = PL_CHANNEL_G;
     target_frame.planes[0].component_mapping[2] = PL_CHANNEL_B;
 
-    target_frame.crop = {dstRect.x1, dstRect.y1, 
-                         dstRect.x2, dstRect.y2};
+    target_frame.crop = {m_destRect.x1, m_destRect.y1, 
+                         m_destRect.x2, m_destRect.y2};
 
     switch (m_renderOrientation)
     {
@@ -2193,124 +2338,22 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
     target_frame.repr = target_repr;
     target_frame.color = target_csp;
 
-    pl_render_params render_params = pl_render_default_params;
-    render_params.border = PL_CLEAR_SKIP;
-
-    // CRenderManager asks for a single field for the render bob and blend
-    // methods. Reconstruct the missing lines of exactly that field.
-    pl_deinterlace_params deintParams = pl_deinterlace_default_params;
-    deintParams.algo = PL_DEINTERLACE_BOB;
-    if (field != FIELD_FULL)
-      render_params.deinterlace_params = &deintParams;
-
-    // Dithering
-    pl_dither_params ditherParams = {};
-    if (m_useDithering)
-    {
-      ditherParams = {
-        .method = PL_DITHER_BLUE_NOISE,
-        .lut_size = 6,
-        .temporal = false,
-        .transfer = target_csp.transfer,
-      };
-      render_params.dither_params = &ditherParams;
-    }
-    else 
-    {
-      render_params.dither_params = NULL;
-    }
-
-    // Scaling
-    render_params.plane_upscaler = &pl_filter_catmull_rom;
-    render_params.plane_downscaler = &pl_filter_catmull_rom;
-    render_params.disable_linear_scaling = true;
-    const pl_filter_config *scaler = nullptr;
-    switch (m_scalingMethod)
-    {
-      case VS_SCALINGMETHOD_LANCZOS3:
-        scaler = &pl_filter_lanczos;
-        break;
-      case VS_SCALINGMETHOD_SPLINE36_FAST:
-        scaler = &pl_filter_spline36;
-        break;
-      case VS_SCALINGMETHOD_CUBIC_CATMULL:
-        scaler = &pl_filter_catmull_rom;
-        break;
-      case VS_SCALINGMETHOD_CUBIC_MITCHELL:
-        scaler = &pl_filter_mitchell;
-        break;
-      case VS_SCALINGMETHOD_LINEAR:
-        scaler = &pl_filter_bilinear;
-        break;
-      default:
-        scaler = &pl_filter_bilinear;
-        break;
-    }
-    render_params.upscaler = scaler;
-    render_params.downscaler = scaler;
-
-    // Color adjustments
-    pl_color_adjustment colorAdjustment = pl_color_adjustment_neutral;
-    colorAdjustment.gamma = CConvertMatrix::GetGammaExponent(m_videoSettings.m_Gamma);
-    colorAdjustment.hue = (m_videoSettings.m_Hue - 50.0f) / 50.0f * (float)M_PI;
-    colorAdjustment.saturation = m_videoSettings.m_Saturation * 0.02f;
-    colorAdjustment.contrast = m_videoSettings.m_Contrast * 0.02f;
-    colorAdjustment.brightness = m_videoSettings.m_Brightness * 0.01f - 0.5f;
-    render_params.color_adjustment = &colorAdjustment;
-
-    // Tone mapping
-    pl_color_map_params colorMapParams = pl_color_map_default_params;
-    colorMapParams.metadata = PL_HDR_METADATA_ANY;
-    colorMapParams.gamut_mapping = &pl_gamut_map_perceptual;
-
-    switch (m_toneMapMethod)
-    {
-      case VS_TONEMAPMETHOD_REINHARD:
-        colorMapParams.tone_mapping_function = &pl_tone_map_reinhard;
-        break;
-      case VS_TONEMAPMETHOD_ACES:
-        colorMapParams.tone_mapping_function = &pl_tone_map_spline;
-        break;
-      case VS_TONEMAPMETHOD_HABLE:
-        colorMapParams.tone_mapping_function = &pl_tone_map_hable;
-        break;
-      case VS_TONEMAPMETHOD_BT2390:
-        colorMapParams.tone_mapping_function = &pl_tone_map_bt2390;
-        break;
-      case VS_TONEMAPMETHOD_ST2094_10:
-        colorMapParams.tone_mapping_function = &pl_tone_map_st2094_10;
-        break;
-      case VS_TONEMAPMETHOD_ST2094_40:
-        colorMapParams.tone_mapping_function = &pl_tone_map_st2094_40;
-        break;
-      case VS_TONEMAPMETHOD_OFF:
-      default:
-        colorMapParams.tone_mapping_function = &pl_tone_map_clip;
-        break;
-    }
     if (m_passthroughHDR)
     {
-      target_frame.color = csp;
+      target_frame.color = frame.color;
     }
 
-    // Contrast Recovery
-    colorMapParams.contrast_smoothness = 3.5f;
-    colorMapParams.contrast_recovery = 0.4f;
-
-    render_params.color_map_params = &colorMapParams;
-
-    if (!pl_render_image(m_renderer, &frame, &target_frame, &render_params))
+    if (!pl_render_image(m_renderer, &frame, &target_frame, &m_renderParams))
     {
       CLog::Log(LOGERROR, "PlaceboRendererGL: Failed to render frame");
       return false;
     }
+
+    FrameMerge(m_lastFrameInfo, frameInfo);
   }
 
-  m_renderDirty = false;
-  m_pts = buf.pts;
-
   stateGuard.Restore();
-  BlitTarget(dstRect);
+  BlitTarget(m_destRect);
 
   return true;
 }
@@ -2360,7 +2403,6 @@ bool CPlaceboRendererGL::EnsureRenderTarget()
   m_targetWidth = targetWidth;
   m_targetHeight = targetHeight;
 
-  m_renderDirty = true;
   return true;
 }
 
@@ -2453,18 +2495,15 @@ void CPlaceboRendererGL::CheckVideoParameters(int index)
   const CPictureBuffer& buf = m_buffers[index];
   const ETONEMAPMETHOD& toneMapMethod = m_videoSettings.m_ToneMapMethod;
   const ESCALINGMETHOD& scalingMethod = m_videoSettings.m_ScalingMethod;
-  bool settingsChanged = false;
 
   if (m_scalingMethod != scalingMethod)
   {
     m_scalingMethod = scalingMethod;
-    settingsChanged = true;
   }
 
   if (buf.m_srcPrimaries != m_srcPrimaries)
   {
     m_srcPrimaries = buf.m_srcPrimaries;
-    settingsChanged = true;
   }
 
   bool toneMap = false;
@@ -2496,12 +2535,6 @@ void CPlaceboRendererGL::CheckVideoParameters(int index)
 
     m_toneMap = toneMap;
     m_toneMapMethod = toneMapMethod;
-    settingsChanged = true;
-  }
-
-  if (settingsChanged)
-  {
-    m_renderDirty = true;
   }
 }
 
