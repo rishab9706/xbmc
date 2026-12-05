@@ -8,7 +8,7 @@
 
 using namespace Placebo;
 
-void CIccManager::Init(pl_log log)
+void CIccManager::Init(pl_log log, pl_cache cache)
 {
   const std::shared_ptr<CSettings> settings = CServiceBroker::GetSettingsComponent()->GetSettings();
   if (!settings->GetBool("videoscreen.cmsenabled"))
@@ -44,6 +44,7 @@ void CIccManager::Init(pl_log log)
   m_iccParams.use_vcgt = true;
   m_iccParams.vcgt_size = 256;
   m_iccParams.intent = PL_INTENT_RELATIVE_COLORIMETRIC;
+  m_iccParams.cache = cache;
 
   if (!pl_icc_update(log, &m_icc, &m_iccProfile, &m_iccParams))
   {

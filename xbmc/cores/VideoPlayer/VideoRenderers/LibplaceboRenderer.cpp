@@ -340,7 +340,6 @@ void CPlaceboRendererGL::InitCache()
   m_iccCache = pl_cache_create(&iccParams);
 
   pl_gpu_set_cache(m_gpu, m_shaderCache);
-  m_iccManager.SetCache(m_iccCache);
 
   CLog::Log(LOGDEBUG, "PlaceboRendererGL: Using shader and LUT cache in {}", base);
 }
@@ -387,11 +386,11 @@ bool CPlaceboRendererGL::InitPlacebo()
     }
   }
 
-  if (!m_iccManager.m_icc)
-    m_iccManager.Init(m_log);
-
   if (!m_shaderCache && !m_iccCache)
     InitCache();
+
+  if (!m_iccManager.m_icc)
+    m_iccManager.Init(m_log, m_iccCache);
 
   return true;
 }

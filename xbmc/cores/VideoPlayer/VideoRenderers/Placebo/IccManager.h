@@ -18,7 +18,7 @@ public:
   CIccManager() = default;
   ~CIccManager() { Close(); };
 
-  void Init(pl_log log); // Log obj should be managed externally
+  void Init(pl_log log, pl_cache cache = nullptr); // Log obj should be managed externally
   void Update(pl_log log);
   void Close();
   void SetCache(pl_cache cache);
