@@ -24,10 +24,12 @@ extern "C" {
 #include <libavutil/pixdesc.h>
 #include <libplacebo/cache.h>
 #include <libplacebo/opengl.h>
+#include <libplacebo/options.h>
 #include <libplacebo/renderer.h>
 }
 
 #include <memory>
+#include <string>
 #include <vector>
 
 class CRenderSystemGL;
@@ -120,9 +122,6 @@ protected:
   {
     double pts;
     unsigned int field;
-    std::string tonemap;
-    std::string scaler;
-    pl_color_adjustment colorAdjustments;
     pl_color_space csp;
     pl_rect2df crop;
   };
@@ -183,9 +182,10 @@ protected:
   void InitCache();
 
   bool IsFrameEqual(const FrameInfo& a, const FrameInfo& b);
-  void FrameMerge(FrameInfo& a, const FrameInfo& b); // Merges b into a
+  bool RenderParamsChanged() const;
+  void SaveRenderParams();
   bool MapFrame(pl_frame& frame, CPictureBuffer& buf, unsigned int field, pl_dovi_metadata* dovi);
-  void UpdateRenderParams(pl_render_params& params);
+  void UpdateRenderParams();
 
   int m_iYUVRenderBuffer = 0;
   int m_NumYUVBuffers = 0;
@@ -214,7 +214,6 @@ protected:
   bool m_streamIsHDR{false};
   bool m_passthroughHDR = false;
   bool m_hdrFboActive{false};
-  double m_pts = 0.0;
   FrameInfo m_lastFrameInfo = {};
 
   // Placebo Objects
@@ -238,12 +237,10 @@ protected:
 
   unsigned int m_renderAlpha = 255;
 
-  // Render Params
-  pl_render_params m_renderParams = {};
-  pl_color_map_params m_colormapParams = {};
-  pl_dither_params m_ditherParams = {};
-  pl_deinterlace_params m_deinterlaceParams = {};
-  pl_color_adjustment m_colorAdjParams = {};
+  // Render params. pl_options owns the backing storage for the param structs
+  // referenced by m_options->params.
+  pl_options m_options = nullptr;
+  CVideoSettings m_lastVideoSettings = {};
 
   Placebo::CIccManager m_iccManager = {};
 };

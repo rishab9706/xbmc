@@ -267,6 +267,7 @@ bool CPlaceboRendererGL::ValidateRenderTarget()
     for (int i = 0; i < m_NumYUVBuffers; i++)
       CreateTexture(i);
 
+    m_lastFrameInfo = {};
     m_bValidated = true;
     return true;
   }
@@ -386,6 +387,16 @@ bool CPlaceboRendererGL::InitPlacebo()
     }
   }
 
+  if (!m_options)
+  {
+    m_options = pl_options_alloc(m_log);
+    if (!m_options)
+    {
+      CLog::Log(LOGERROR, "PlaceboRendererGL::InitPlacebo: Render options allocation failed");
+      return false;
+    }
+  }
+
   if (!m_shaderCache && !m_iccCache)
     InitCache();
 
@@ -463,6 +474,8 @@ bool CPlaceboRendererGL::Configure(const VideoPicture &picture, float fps, unsig
   if (m_passthroughHDR && !m_hdrFboActive)
     CLog::Log(LOGWARNING, "PlaceboRendererGL::Configure: HDR passthrough active but GUI "
                           "compositing not supported by windowing system");
+
+  m_lastFrameInfo = {};
 
   return true;
 }
@@ -669,6 +682,7 @@ bool CPlaceboRendererGL::Flush(bool saveBuffers)
   glFinish();
   m_bValidated = false;
   m_iYUVRenderBuffer = 0;
+  m_lastFrameInfo = {};
 
   return safe;
 }
@@ -1035,6 +1049,9 @@ void CPlaceboRendererGL::UnInit()
   m_targetHeight = 0;
 
   m_videoFilterShader.reset();
+
+  pl_options_free(&m_options);
+  m_lastFrameInfo = {};
 
   if (m_renderer)
     pl_renderer_destroy(&m_renderer);
@@ -1954,33 +1971,19 @@ void CPlaceboRendererGL::UnBindPbo(CPictureBuffer& buff)
 
 bool CPlaceboRendererGL::IsFrameEqual(const FrameInfo& a, const FrameInfo& b)
 {
-  if (a.pts != b.pts ||
-      a.field != b.field ||
-      !pl_color_space_equal(&a.csp, &b.csp) ||
-      !pl_rect2d_eq(a.crop, b.crop) ||
-      a.scaler != b.scaler ||
-      a.tonemap != b.tonemap ||
-      a.colorAdjustments.brightness != a.colorAdjustments.brightness ||
-      a.colorAdjustments.gamma != a.colorAdjustments.gamma ||
-      a.colorAdjustments.saturation != a.colorAdjustments.saturation ||
-      a.colorAdjustments.contrast != a.colorAdjustments.contrast ||
-      a.colorAdjustments.hue != a.colorAdjustments.hue)
-  {
-    return false;
-  }
-
-  return true;
+  return a.pts == b.pts && a.field == b.field &&
+         pl_color_space_equal(&a.csp, &b.csp) &&
+         pl_rect2d_eq(a.crop, b.crop);
 }
 
-void CPlaceboRendererGL::FrameMerge(FrameInfo &a, const FrameInfo &b)
+bool CPlaceboRendererGL::RenderParamsChanged() const
 {
-  a.pts = b.pts;
-  a.field = b.field;
-  pl_color_space_merge(&a.csp, &b.csp);
-  a.crop = b.crop;
-  a.scaler = b.scaler;
-  a.tonemap = b.tonemap;
-  a.colorAdjustments = b.colorAdjustments;
+  return m_videoSettings != m_lastVideoSettings;
+}
+
+void CPlaceboRendererGL::SaveRenderParams()
+{
+  m_lastVideoSettings = m_videoSettings;
 }
 
 bool CPlaceboRendererGL::MapFrame(pl_frame& frame, CPictureBuffer& buf, unsigned int field, pl_dovi_metadata* dovi)
@@ -2137,32 +2140,33 @@ bool CPlaceboRendererGL::MapFrame(pl_frame& frame, CPictureBuffer& buf, unsigned
   return true;
 }
 
-void CPlaceboRendererGL::UpdateRenderParams(pl_render_params& params)
+void CPlaceboRendererGL::UpdateRenderParams()
 {
-  params = pl_render_default_params;
+  pl_options opts = m_options;
+  pl_options_reset(opts, &pl_render_default_params);
+
+  pl_render_params& params = opts->params;
   params.border = PL_CLEAR_SKIP;
 
   // CRenderManager asks for a single field for the render bob and blend
   // methods. Reconstruct the missing lines of exactly that field.
-  m_deinterlaceParams = pl_deinterlace_default_params;
-  m_deinterlaceParams.algo = PL_DEINTERLACE_BOB;
-  params.deinterlace_params = &m_deinterlaceParams;
+  opts->deinterlace_params.algo = PL_DEINTERLACE_BOB;
+  params.deinterlace_params = &opts->deinterlace_params;
 
   // Dithering
-  m_ditherParams = pl_dither_default_params;
   if (m_useDithering)
   {
-    m_ditherParams = {
+    opts->dither_params = {
       .method = PL_DITHER_BLUE_NOISE,
       .lut_size = 6,
       .temporal = false,
       .transfer = PL_COLOR_TRC_GAMMA22,
     };
-    params.dither_params = &m_ditherParams;
+    params.dither_params = &opts->dither_params;
   }
-  else 
+  else
   {
-    params.dither_params = NULL;
+    params.dither_params = nullptr;
   }
 
   // Scaling
@@ -2195,50 +2199,52 @@ void CPlaceboRendererGL::UpdateRenderParams(pl_render_params& params)
   params.downscaler = scaler;
 
   // Color adjustments
-  m_colorAdjParams = pl_color_adjustment_neutral;
-  m_colorAdjParams.gamma = CConvertMatrix::GetGammaExponent(m_videoSettings.m_Gamma);
-  m_colorAdjParams.hue = (m_videoSettings.m_Hue - 50.0f) / 50.0f * (float)M_PI;
-  m_colorAdjParams.saturation = m_videoSettings.m_Saturation * 0.02f;
-  m_colorAdjParams.contrast = m_videoSettings.m_Contrast * 0.02f;
-  m_colorAdjParams.brightness = m_videoSettings.m_Brightness * 0.01f - 0.5f;
-  params.color_adjustment = &m_colorAdjParams;
+  pl_color_adjustment& colorAdjustment = opts->color_adjustment;
+  colorAdjustment = pl_color_adjustment_neutral;
+  colorAdjustment.gamma = CConvertMatrix::GetGammaExponent(m_videoSettings.m_Gamma);
+  colorAdjustment.hue = (m_videoSettings.m_Hue - 50.0f) / 50.0f * (float)M_PI;
+  colorAdjustment.saturation = m_videoSettings.m_Saturation * 0.02f;
+  colorAdjustment.contrast = m_videoSettings.m_Contrast * 0.02f;
+  colorAdjustment.brightness = m_videoSettings.m_Brightness * 0.01f - 0.5f;
+  params.color_adjustment = &colorAdjustment;
 
   // Tone mapping
-  m_colormapParams = pl_color_map_default_params;
-  m_colormapParams.metadata = PL_HDR_METADATA_ANY;
-  m_colormapParams.gamut_mapping = &pl_gamut_map_perceptual;
+  pl_color_map_params& colorMapParams = opts->color_map_params;
+  colorMapParams = pl_color_map_default_params;
+  colorMapParams.metadata = PL_HDR_METADATA_ANY;
+  colorMapParams.gamut_mapping = &pl_gamut_map_perceptual;
 
   switch (m_toneMapMethod)
   {
   case VS_TONEMAPMETHOD_REINHARD:
-    m_colormapParams.tone_mapping_function = &pl_tone_map_reinhard;
+    colorMapParams.tone_mapping_function = &pl_tone_map_reinhard;
     break;
   case VS_TONEMAPMETHOD_ACES:
-    m_colormapParams.tone_mapping_function = &pl_tone_map_spline;
+    colorMapParams.tone_mapping_function = &pl_tone_map_spline;
     break;
   case VS_TONEMAPMETHOD_HABLE:
-    m_colormapParams.tone_mapping_function = &pl_tone_map_hable;
+    colorMapParams.tone_mapping_function = &pl_tone_map_hable;
     break;
   case VS_TONEMAPMETHOD_BT2390:
-    m_colormapParams.tone_mapping_function = &pl_tone_map_bt2390;
+    colorMapParams.tone_mapping_function = &pl_tone_map_bt2390;
     break;
   case VS_TONEMAPMETHOD_ST2094_10:
-    m_colormapParams.tone_mapping_function = &pl_tone_map_st2094_10;
+    colorMapParams.tone_mapping_function = &pl_tone_map_st2094_10;
     break;
   case VS_TONEMAPMETHOD_ST2094_40:
-    m_colormapParams.tone_mapping_function = &pl_tone_map_st2094_40;
+    colorMapParams.tone_mapping_function = &pl_tone_map_st2094_40;
     break;
   case VS_TONEMAPMETHOD_OFF:
   default:
-    m_colormapParams.tone_mapping_function = &pl_tone_map_clip;
+    colorMapParams.tone_mapping_function = &pl_tone_map_clip;
     break;
   }
 
   // Contrast Recovery
-  m_colormapParams.contrast_smoothness = 3.5f;
-  m_colormapParams.contrast_recovery = 0.4f;
+  colorMapParams.contrast_smoothness = 3.5f;
+  colorMapParams.contrast_recovery = 0.4f;
 
-  params.color_map_params = &m_colormapParams;
+  params.color_map_params = &colorMapParams;
 }
 
 //********************************************************************************************************
@@ -2247,7 +2253,7 @@ void CPlaceboRendererGL::UpdateRenderParams(pl_render_params& params)
 
 bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
 {
-  if (!m_renderer || !m_opengl || !m_gpu)
+  if (!m_renderer || !m_opengl || !m_gpu || !m_options)
     return false;
 
   const int width = static_cast<int>(std::lround(m_destRect.Width()));
@@ -2269,7 +2275,7 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
   pl_frame frame = {};
   pl_dovi_metadata dovi = {};
 
-  UpdateRenderParams(m_renderParams);
+  UpdateRenderParams();
   if (!MapFrame(frame, buf, field, &dovi))
     return false;
 
@@ -2283,13 +2289,11 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
     .x1 = m_destRect.x2,
     .y1 = m_destRect.y2
   };
-  frameInfo.colorAdjustments = m_colorAdjParams;
-  frameInfo.scaler = m_renderParams.upscaler->name;
-  frameInfo.tonemap = m_renderParams.color_map_params->tone_mapping_function->name;
 
-  // The expensive libplacebo passes only need to run when the frame or the
-  // geometry changes; repeated vsyncs just re-composite the cached result.
-  const bool needsRender = !IsFrameEqual(frameInfo, m_lastFrameInfo);
+  // The expensive libplacebo passes only need to run when the frame, the
+  // geometry or the render parameters change; repeated vsyncs just re-composite
+  // the cached result.
+  const bool needsRender = !IsFrameEqual(frameInfo, m_lastFrameInfo) || RenderParamsChanged();
 
   if (needsRender)
   {
@@ -2343,13 +2347,14 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
       target_frame.color = frame.color;
     }
 
-    if (!pl_render_image(m_renderer, &frame, &target_frame, &m_renderParams))
+    if (!pl_render_image(m_renderer, &frame, &target_frame, &m_options->params))
     {
       CLog::Log(LOGERROR, "PlaceboRendererGL: Failed to render frame");
       return false;
     }
 
-    FrameMerge(m_lastFrameInfo, frameInfo);
+    m_lastFrameInfo = frameInfo;
+    SaveRenderParams();
   }
 
   stateGuard.Restore();
@@ -2402,6 +2407,7 @@ bool CPlaceboRendererGL::EnsureRenderTarget()
 
   m_targetWidth = targetWidth;
   m_targetHeight = targetHeight;
+  m_lastFrameInfo = {};
 
   return true;
 }
