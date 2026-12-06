@@ -196,6 +196,7 @@ protected:
   CRenderSystemGL *m_renderSystem = nullptr;
   std::unique_ptr<Shaders::GL::DefaultFilterShader> m_videoFilterShader;
   int m_currentField = FIELD_FULL;
+  int m_firstField =  FIELD_FULL;
 
   // YUV decoder textures
   // field index 0 is full image, 1 is odd scanlines, 2 is even scanlines

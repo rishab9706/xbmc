@@ -559,14 +559,6 @@ void CPlaceboRendererGL::CalculateTextureSourceRects(int source, int num_planes)
     {
       CYuvPlane& p = buf.fields[field][plane];
 
-      // Copy texture dimensions and internal format from FIELD_FULL to all fields (they share the same texture)
-      if (field != FIELD_FULL)
-      {
-        p.texwidth = buf.fields[FIELD_FULL][plane].texwidth;
-        p.texheight = buf.fields[FIELD_FULL][plane].texheight;
-        p.internalFormat = buf.fields[FIELD_FULL][plane].internalFormat;
-      }
-
       p.rect = m_sourceRect;
       p.width  = im->width;
       p.height = im->height;
@@ -1096,13 +1088,32 @@ bool CPlaceboRendererGL::Render(unsigned int flags, int renderBuffer)
 {
   // obtain current field, if interlaced
   if( flags & RENDER_FLAG_TOP)
+  {
     m_currentField = FIELD_TOP;
+    if (flags & RENDER_FLAG_FIELD0)
+      m_firstField = FIELD_TOP;
+    else if (flags & RENDER_FLAG_FIELD1)
+      m_firstField = FIELD_BOT;
+    else
+      m_firstField = m_currentField;
+  }
 
   else if (flags & RENDER_FLAG_BOT)
+  {
     m_currentField = FIELD_BOT;
+    if (flags & RENDER_FLAG_FIELD0)
+      m_firstField = FIELD_BOT;
+    else if (flags & RENDER_FLAG_FIELD1)
+      m_firstField = FIELD_TOP;
+    else
+      m_firstField = m_currentField;
+  }
 
   else
+  {
     m_currentField = FIELD_FULL;
+    m_firstField = FIELD_FULL;
+  }
 
   // call texture load function
   if (!UploadTexture(renderBuffer))
@@ -1432,63 +1443,21 @@ bool CPlaceboRendererGL::UploadPlanarYUVTexture(int source)
   CPictureBuffer& buf = m_buffers[source];
   YuvImage* im = &buf.image;
 
-  bool deinterlacing;
-  if (m_currentField == FIELD_FULL)
-    deinterlacing = false;
-  else
-    deinterlacing = true;
-
   VerifyGLState();
 
   glPixelStorei(GL_UNPACK_ALIGNMENT,1);
 
-  if (deinterlacing)
-  {
-    // Load Even Y Field
-    LoadPlane(buf.fields[FIELD_TOP][0] , GL_RED,
-              im->width, im->height >> 1,
-              im->stride[0]*2, im->bpp, im->plane[0] );
+  LoadPlane(buf.fields[FIELD_FULL][0], GL_RED,
+            im->width, im->height,
+            im->stride[0], im->bpp, im->plane[0]);
 
-    //load Odd Y Field
-    LoadPlane(buf.fields[FIELD_BOT][0], GL_RED,
-              im->width, im->height >> 1,
-              im->stride[0]*2, im->bpp, im->plane[0] + im->stride[0]);
+  LoadPlane(buf.fields[FIELD_FULL][1], GL_RED,
+            im->width >> im->cshift_x, im->height >> im->cshift_y,
+            im->stride[1], im->bpp, im->plane[1]);
 
-    // Load Even U & V Fields
-    LoadPlane(buf.fields[FIELD_TOP][1], GL_RED,
-              im->width >> im->cshift_x, im->height >> (im->cshift_y + 1),
-              im->stride[1]*2, im->bpp, im->plane[1]);
-
-    LoadPlane(buf.fields[FIELD_TOP][2], GL_RED,
-              im->width >> im->cshift_x, im->height >> (im->cshift_y + 1),
-              im->stride[2]*2, im->bpp, im->plane[2]);
-
-    // Load Odd U & V Fields
-    LoadPlane(buf.fields[FIELD_BOT][1], GL_RED,
-              im->width >> im->cshift_x, im->height >> (im->cshift_y + 1),
-              im->stride[1]*2, im->bpp, im->plane[1] + im->stride[1]);
-
-    LoadPlane(buf.fields[FIELD_BOT][2], GL_RED,
-              im->width >> im->cshift_x, im->height >> (im->cshift_y + 1),
-              im->stride[2]*2, im->bpp, im->plane[2] + im->stride[2]);
-  }
-  else
-  {
-    //Load Y plane
-    LoadPlane(buf.fields[FIELD_FULL][0], GL_RED,
-              im->width, im->height,
-              im->stride[0], im->bpp, im->plane[0]);
-
-    //load U plane
-    LoadPlane(buf.fields[FIELD_FULL][1], GL_RED,
-              im->width >> im->cshift_x, im->height >> im->cshift_y,
-              im->stride[1], im->bpp, im->plane[1]);
-
-    //load V plane
-    LoadPlane(buf.fields[FIELD_FULL][2], GL_RED,
-              im->width >> im->cshift_x, im->height >> im->cshift_y,
-              im->stride[2], im->bpp, im->plane[2]);
-  }
+  LoadPlane(buf.fields[FIELD_FULL][2], GL_RED,
+            im->width >> im->cshift_x, im->height >> im->cshift_y,
+            im->stride[2], im->bpp, im->plane[2]);
 
   VerifyGLState();
 
@@ -1689,51 +1658,17 @@ bool CPlaceboRendererGL::UploadNV12Texture(int source)
   CPictureBuffer& buf = m_buffers[source];
   YuvImage* im = &buf.image;
 
-  bool deinterlacing;
-  if (m_currentField == FIELD_FULL)
-    deinterlacing = false;
-  else
-    deinterlacing = true;
-
   VerifyGLState();
 
   glPixelStorei(GL_UNPACK_ALIGNMENT, im->bpp);
 
-  if (deinterlacing)
-  {
-    // Load Odd Y field
-    LoadPlane(buf.fields[FIELD_TOP][0] , GL_RED,
-              im->width, im->height >> 1,
-              im->stride[0]*2, im->bpp, im->plane[0]);
+  LoadPlane(buf.fields[FIELD_FULL][0], GL_RED,
+            im->width, im->height,
+            im->stride[0], im->bpp, im->plane[0]);
 
-    // Load Even Y field
-    LoadPlane(buf.fields[FIELD_BOT][0], GL_RED,
-              im->width, im->height >> 1,
-              im->stride[0]*2, im->bpp, im->plane[0] + im->stride[0]) ;
-
-    // Load Odd UV Fields
-    LoadPlane(buf.fields[FIELD_TOP][1], GL_RG,
-              im->width >> im->cshift_x, im->height >> (im->cshift_y + 1),
-              im->stride[1]*2, im->bpp, im->plane[1]);
-
-    // Load Even UV Fields
-    LoadPlane(buf.fields[FIELD_BOT][1], GL_RG,
-              im->width >> im->cshift_x, im->height >> (im->cshift_y + 1),
-              im->stride[1]*2, im->bpp, im->plane[1] + im->stride[1]);
-
-  }
-  else
-  {
-    // Load Y plane
-    LoadPlane(buf. fields[FIELD_FULL][0], GL_RED,
-              im->width, im->height,
-              im->stride[0], im->bpp, im->plane[0]);
-
-    // Load UV plane
-    LoadPlane(buf.fields[FIELD_FULL][1], GL_RG,
-              im->width >> im->cshift_x, im->height >> im->cshift_y,
-              im->stride[1], im->bpp, im->plane[1]);
-  }
+  LoadPlane(buf.fields[FIELD_FULL][1], GL_RG,
+            im->width >> im->cshift_x, im->height >> im->cshift_y,
+            im->stride[1], im->bpp, im->plane[1]);
 
   VerifyGLState();
 
@@ -1908,34 +1843,13 @@ bool CPlaceboRendererGL::UploadPackedYUVTexture(int source)
   CPictureBuffer& buf = m_buffers[source];
   YuvImage* im = &buf.image;
 
-  bool deinterlacing;
-  if (m_currentField == FIELD_FULL)
-    deinterlacing = false;
-  else
-    deinterlacing = true;
-
   VerifyGLState();
 
   glPixelStorei(GL_UNPACK_ALIGNMENT,1);
 
-  if (deinterlacing)
-  {
-    // Load YUYV fields
-    LoadPlane(buf.fields[FIELD_TOP][0], GL_BGRA,
-              im->width / 2, im->height >> 1,
-              im->stride[0] * 2, im->bpp, im->plane[0]);
-
-    LoadPlane(buf.fields[FIELD_BOT][0], GL_BGRA,
-              im->width / 2, im->height >> 1,
-              im->stride[0] * 2, im->bpp, im->plane[0] + im->stride[0]);
-  }
-  else
-  {
-    // Load YUYV plane
-    LoadPlane(buf.fields[FIELD_FULL][0], GL_BGRA,
-              im->width / 2, im->height,
-              im->stride[0], im->bpp, im->plane[0]);
-  }
+  LoadPlane(buf.fields[FIELD_FULL][0], GL_BGRA,
+            im->width / 2, im->height,
+            im->stride[0], im->bpp, im->plane[0]);
 
   VerifyGLState();
 
@@ -1988,26 +1902,27 @@ void CPlaceboRendererGL::SaveRenderParams()
 
 bool CPlaceboRendererGL::MapFrame(pl_frame& frame, CPictureBuffer& buf, unsigned int field, pl_dovi_metadata* dovi)
 {
-  // Wrap GL textures as pl_tex
+  // libplacebo's deinterlacer expects the full interleaved frame and
+  // reconstructs `field` from it, so wrap the full-frame planes.
   pl_tex y_tex = nullptr, u_tex = nullptr, v_tex = nullptr;
 
   if (IsSemiPlanarFormat(m_format))
   {
     // NV12/P010: Y + interleaved UV
-    y_tex = WrapGLTexture(buf.fields[field][0]);
-    u_tex = WrapGLTexture(buf.fields[field][1]);
+    y_tex = WrapGLTexture(buf.fields[FIELD_FULL][0]);
+    u_tex = WrapGLTexture(buf.fields[FIELD_FULL][1]);
   }
   else if (m_format == AV_PIX_FMT_YUYV422 || m_format == AV_PIX_FMT_UYVY422)
   {
     // Packed YUV - treat as single texture with 2 components (Y + UV packed)
-    y_tex = WrapGLTexture(buf.fields[field][0]);
+    y_tex = WrapGLTexture(buf.fields[FIELD_FULL][0]);
   }
   else
   {
     // Planar YUV: Y + U + V
-    y_tex = WrapGLTexture(buf.fields[field][0]);
-    u_tex = WrapGLTexture(buf.fields[field][1]);
-    v_tex = WrapGLTexture(buf.fields[field][2]);
+    y_tex = WrapGLTexture(buf.fields[FIELD_FULL][0]);
+    u_tex = WrapGLTexture(buf.fields[FIELD_FULL][1]);
+    v_tex = WrapGLTexture(buf.fields[FIELD_FULL][2]);
   }
 
   if (!y_tex)
@@ -2126,15 +2041,18 @@ bool CPlaceboRendererGL::MapFrame(pl_frame& frame, CPictureBuffer& buf, unsigned
   frame.color = csp;
   if (field == FIELD_TOP)
   {
-    frame.first_field = PL_FIELD_TOP;
+    frame.field = PL_FIELD_TOP;
+    frame.first_field = m_firstField == FIELD_TOP ? PL_FIELD_TOP : PL_FIELD_BOTTOM;
   }
   else if (field == FIELD_BOT)
   {
-    frame.first_field = PL_FIELD_BOTTOM;
+    frame.field = PL_FIELD_BOTTOM;
+    frame.first_field = m_firstField == FIELD_TOP ? PL_FIELD_TOP : PL_FIELD_BOTTOM;
   }
   else
   {
     frame.field = PL_FIELD_NONE;
+    frame.first_field = PL_FIELD_NONE;
   }
 
   return true;
@@ -2148,10 +2066,16 @@ void CPlaceboRendererGL::UpdateRenderParams()
   pl_render_params& params = opts->params;
   params.border = PL_CLEAR_SKIP;
 
-  // CRenderManager asks for a single field for the render bob and blend
-  // methods. Reconstruct the missing lines of exactly that field.
-  opts->deinterlace_params.algo = PL_DEINTERLACE_BOB;
-  params.deinterlace_params = &opts->deinterlace_params;
+  // CRenderManager renders bob/blend fields one at a time from the full
+  // interleaved frame, so let libplacebo reconstruct the requested field.
+  if (m_videoSettings.m_InterlaceMethod == VS_INTERLACEMETHOD_RENDER_BOB ||
+      m_videoSettings.m_InterlaceMethod == VS_INTERLACEMETHOD_RENDER_BLEND)
+  {
+    opts->deinterlace_params.algo = PL_DEINTERLACE_BOB;
+    params.deinterlace_params = &opts->deinterlace_params;
+  }
+  else
+    params.deinterlace_params = nullptr;
 
   // Dithering
   if (m_useDithering)
