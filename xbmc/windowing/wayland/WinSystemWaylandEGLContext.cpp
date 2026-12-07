@@ -49,7 +49,8 @@ bool CWinSystemWaylandEGLContext::InitWindowSystemEGL(EGLint renderableType, EGL
     return false;
   }
 
-  if (!m_eglContext.ChooseConfig(renderableType))
+  // 2-bit alpha permits 10:10:10:2 configs for HDR output.
+  if (!m_eglContext.ChooseConfig(renderableType, 0, false, 2))
   {
     return false;
   }
