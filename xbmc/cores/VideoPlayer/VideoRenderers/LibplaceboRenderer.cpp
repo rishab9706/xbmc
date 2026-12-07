@@ -395,6 +395,7 @@ bool CPlaceboRendererGL::InitPlacebo()
       CLog::Log(LOGERROR, "PlaceboRendererGL::InitPlacebo: Render options allocation failed");
       return false;
     }
+    UpdateRenderParams();
   }
 
   if (!m_shaderCache && !m_iccCache)
@@ -2199,7 +2200,8 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
   pl_frame frame = {};
   pl_dovi_metadata dovi = {};
 
-  UpdateRenderParams();
+  if (RenderParamsChanged())
+    UpdateRenderParams();
   if (!MapFrame(frame, buf, field, &dovi))
     return false;
 
