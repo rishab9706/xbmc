@@ -489,6 +489,20 @@ bool CPlaceboRendererGL::ConfigChanged(const VideoPicture &picture)
   return false;
 }
 
+bool CPlaceboRendererGL::SupportsLiveHDRMetadata() const
+{
+  return CServiceBroker::GetWinSystem()->SupportsLiveHDRMetadata();
+}
+
+bool CPlaceboRendererGL::UpdateLightMetadata(const VideoPicture& picture)
+{
+  // nothing to push unless the window system applies the metadata live
+  if (!m_passthroughHDR || !SupportsLiveHDRMetadata())
+    return true;
+
+  return CServiceBroker::GetWinSystem()->RefreshHDRLightMetadata(&picture);
+}
+
 void CPlaceboRendererGL::AddVideoPicture(const VideoPicture &picture, int index)
 {
   CPictureBuffer &buf = m_buffers[index];
