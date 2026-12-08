@@ -28,6 +28,8 @@ extern "C" {
 #include <libplacebo/renderer.h>
 }
 
+#include <array>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -37,6 +39,8 @@ class CRenderSystemGL;
 #define FIELD_FULL 0
 #define FIELD_TOP 1
 #define FIELD_BOT 2
+
+#define MAX_SHADER_PASSES 32
 
 class CPlaceboRendererGL : public CBaseRenderer
 {
@@ -61,6 +65,7 @@ public:
   bool ConfigChanged(const VideoPicture &picture) override;
   bool UpdateLightMetadata(const VideoPicture& picture) override;
   bool SupportsLiveHDRMetadata() const override;
+  DEBUG_INFO_VIDEO GetDebugInfo(int idx) override;
 
   // Feature support
   bool SupportsMultiPassRendering() override;
@@ -128,6 +133,14 @@ protected:
     pl_rect2df crop;
   };
 
+  struct ShaderPassInfo
+  {
+    std::string description;
+    uint64_t last = 0;
+    uint64_t avg = 0;
+    uint64_t peak = 0;
+  };
+
   bool Render(unsigned int flags, int renderBuffer);
   bool RenderPlacebo(int renderBuffer, int field);
   void BlitTarget(CRect& dstRect);
@@ -189,6 +202,8 @@ protected:
   bool MapFrame(pl_frame& frame, CPictureBuffer& buf, unsigned int field, pl_dovi_metadata* dovi);
   void UpdateRenderParams();
 
+  static void ShaderInfoCallback(void* priv, const pl_render_info* info);
+
   int m_iYUVRenderBuffer = 0;
   int m_NumYUVBuffers = 0;
 
@@ -218,6 +233,9 @@ protected:
   bool m_passthroughHDR = false;
   bool m_hdrFboActive{false};
   FrameInfo m_lastFrameInfo = {};
+
+  std::array<ShaderPassInfo, MAX_SHADER_PASSES> m_shaderPasses = {};
+  int m_shaderPassCount = 0;
 
   // Placebo Objects
   pl_opengl m_opengl = NULL;

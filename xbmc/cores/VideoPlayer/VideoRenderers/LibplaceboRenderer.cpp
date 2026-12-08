@@ -12,6 +12,7 @@
 #include "rendering/MatrixGL.h"
 #include "rendering/gl/RenderSystemGL.h"
 #include "utils/GLUtils.h"
+#include "utils/StringUtils.h"
 #include "utils/URIUtils.h"
 #include "utils/log.h"
 #include "windowing/GraphicContext.h"
@@ -298,6 +299,27 @@ static void logCallback(void* priv, enum pl_log_level logLevel, const char* logM
     CLog::Log(LOGINFO, "[Libplacebo] {}", logMessage);
     break;
   }
+}
+
+void CPlaceboRendererGL::ShaderInfoCallback(void* priv, const pl_render_info* info)
+{
+  CPlaceboRendererGL* self = static_cast<CPlaceboRendererGL*>(priv);
+  if (!info || !info->pass || !info->pass->shader)
+    return;
+
+  if (info->stage != PL_RENDER_STAGE_FRAME)
+    return;
+
+  if (info->index < 0)
+    return;
+
+  ShaderPassInfo& pass = self->m_shaderPasses[info->index];
+  const char* description = info->pass->shader->description;
+  pass.description = description ? description : "";
+  pass.last = info->pass->last;
+  pass.avg = info->pass->average;
+  pass.peak = info->pass->peak;
+  self->m_shaderPassCount = info->index + 1;
 }
 
 void CPlaceboRendererGL::InitCache()
@@ -2184,6 +2206,10 @@ void CPlaceboRendererGL::UpdateRenderParams()
   colorMapParams.contrast_recovery = 0.4f;
 
   params.color_map_params = &colorMapParams;
+
+  // Render info callback
+  params.info_callback = ShaderInfoCallback;
+  params.info_priv = static_cast<void *>(this);
 }
 
 //********************************************************************************************************
@@ -2433,6 +2459,129 @@ CRenderInfo CPlaceboRendererGL::GetRenderInfo()
 {
   CRenderInfo info;
   info.max_buffer_size = NUM_BUFFERS;
+  return info;
+}
+
+DEBUG_INFO_VIDEO CPlaceboRendererGL::GetDebugInfo(int idx)
+{
+  DEBUG_INFO_VIDEO info;
+  if (idx < 0 || idx >= m_NumYUVBuffers)
+    return info;
+
+  const CPictureBuffer& buf = m_buffers[idx];
+  const auto toDouble = [](const AVRational& r)
+  {
+    return r.den ? static_cast<double>(r.num) / r.den : 0.0;
+  };
+
+  const char* px = av_get_pix_fmt_name(m_format);
+  const char* mt = av_color_space_name(buf.m_srcColSpace);
+  const char* tr = av_color_transfer_name(buf.m_srcColTransfer);
+
+  const std::string pixel = px ? px : "unknown";
+  const std::string matrix = mt ? mt : "unknown";
+  const std::string transfer = tr ? tr : "unknown";
+
+  const int bits = buf.m_srcBits > 0 ? buf.m_srcBits : 8;
+  const int maxVal = 1 << std::min(bits, 16);
+  const int rangeMin = buf.m_srcFullRange ? 0 : (maxVal * 16) / 256;
+  const int rangeMax = buf.m_srcFullRange ? maxVal - 1 : (maxVal * 235) / 256;
+
+  info.videoSource = StringUtils::Format(
+      "Source: {}x{}, fr: {:.3f}, pixel: {} {}-bit, range: {}-{}, matx: {}, trc: {}",
+      m_sourceWidth, m_sourceHeight, m_fps, pixel, bits, rangeMin, rangeMax, matrix, transfer);
+
+  info.metaPrim = "Primaries (meta): ";
+  if (buf.hasDisplayMetadata && buf.displayMetadata.has_primaries &&
+      buf.displayMetadata.display_primaries[0][0].num)
+  {
+    const AVMasteringDisplayMetadata& md = buf.displayMetadata;
+    info.metaPrim += StringUtils::Format(
+        "R({:.3f} {:.3f}), G({:.3f} {:.3f}), B({:.3f} {:.3f}), WP({:.3f} {:.3f})",
+        toDouble(md.display_primaries[0][0]), toDouble(md.display_primaries[0][1]),
+        toDouble(md.display_primaries[1][0]), toDouble(md.display_primaries[1][1]),
+        toDouble(md.display_primaries[2][0]), toDouble(md.display_primaries[2][1]),
+        toDouble(md.white_point[0]), toDouble(md.white_point[1]));
+  }
+  else
+    info.metaPrim += "none";
+
+  info.metaLight = "HDR light (meta): ";
+  if (buf.hasDisplayMetadata && buf.displayMetadata.has_luminance &&
+      buf.displayMetadata.max_luminance.num)
+  {
+    info.metaLight += StringUtils::Format(
+        "max ML: {:.0f}, min ML: {:.4f}", toDouble(buf.displayMetadata.max_luminance),
+        toDouble(buf.displayMetadata.min_luminance));
+    if (buf.hasLightMetadata && buf.lightMetadata.MaxCLL)
+      info.metaLight += StringUtils::Format(", max CLL: {}, max FALL: {}",
+                                            buf.lightMetadata.MaxCLL, buf.lightMetadata.MaxFALL);
+  }
+  else
+    info.metaLight += "none";
+
+  info.shader = "Shader:";
+  if (m_shaderPassCount == 0)
+    info.shader += " none";
+  double totalShaderTime = 0.0;
+  for (int i = 0; i < m_shaderPassCount; ++i)
+  {
+    const ShaderPassInfo& pass = m_shaderPasses[i];
+    info.shader += StringUtils::Format("\n    {}: {} | avg {:.3f}ms peak {:.3f}ms", i,
+                                        pass.description.empty() ? "?" : pass.description,
+                                        pass.avg / 1e6, pass.peak / 1e6);
+    totalShaderTime += pass.last / 1e6;
+  }
+  info.shader += StringUtils::Format("\n  Render time: {:.3f}ms", totalShaderTime);
+
+  if (m_shaderCache)
+    info.shader += StringUtils::Format("\n  cache: {} objects", pl_cache_objects(m_shaderCache));
+
+  info.render = "Render:";
+  if (m_options)
+  {
+    const pl_render_params& params = m_options->params;
+    const char* up = params.upscaler ? params.upscaler->name : "none";
+    const char* down = params.downscaler ? params.downscaler->name : "none";
+    const char* plane = params.plane_upscaler ? params.plane_upscaler->name : "none";
+    const char* tone = (params.color_map_params && params.color_map_params->tone_mapping_function)
+                           ? params.color_map_params->tone_mapping_function->name
+                           : "none";
+    const char* gamut = (params.color_map_params && params.color_map_params->gamut_mapping)
+                            ? params.color_map_params->gamut_mapping->name
+                            : "none";
+    info.render = StringUtils::Format(
+        "Render: up={} down={} plane={}, tonemap={}, gamut={}", up, down, plane, tone, gamut);
+
+    const char* dither = "off";
+    if (params.dither_params)
+    {
+      switch (params.dither_params->method)
+      {
+      case PL_DITHER_BLUE_NOISE:
+        dither = "blue_noise";
+        break;
+      case PL_DITHER_ORDERED_LUT:
+        dither = "ordered_lut";
+        break;
+      case PL_DITHER_ORDERED_FIXED:
+        dither = "ordered_fixed";
+        break;
+      case PL_DITHER_WHITE_NOISE:
+        dither = "white_noise";
+        break;
+      default:
+        dither = "unknown";
+        break;
+      }
+    }
+    info.render += StringUtils::Format(", dither={}/{}bit", dither, m_ditherDepth);
+  }
+  info.render += StringUtils::Format(
+      ", target={} {}x{}, passthrough={}, tonemapactive={}",
+      GetOutputFormat() == GL_RGB10_A2 ? "RGB10_A2" : "RGBA8", m_targetWidth, m_targetHeight,
+      m_passthroughHDR ? "on" : "off", m_toneMap ? "on" : "off");
+
   return info;
 }
 
