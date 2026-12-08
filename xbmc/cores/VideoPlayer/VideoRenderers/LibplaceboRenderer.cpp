@@ -15,6 +15,7 @@
 #include "utils/StringUtils.h"
 #include "utils/URIUtils.h"
 #include "utils/log.h"
+#include "utils/EGLUtils.h"
 #include "windowing/GraphicContext.h"
 #include "windowing/WinSystem.h"
 #include "settings/SettingsComponent.h"
@@ -48,6 +49,11 @@ constexpr int64_t SHADER_CACHE_LIMIT = 16 << 20;
 constexpr int64_t SHADER_CACHE_OBJECT_LIMIT = 8 << 20;
 /* Large enough for the biggest 3DLUT Kodi allows (256^3, 16-bit). */
 constexpr int64_t ICC_CACHE_LIMIT = 128 << 20;
+
+pl_voidfunc_t GetProcAddress(void* priv, const char* procname)
+{
+  return CEGLUtils::GetRequiredProcAddress<pl_voidfunc_t>(procname);
+}
 
 bool IsSemiPlanarFormat(AVPixelFormat format)
 {
@@ -390,6 +396,7 @@ bool CPlaceboRendererGL::InitPlacebo()
   if (!m_opengl)
   {
     struct pl_opengl_params glParams = pl_opengl_default_params;
+    glParams.get_proc_addr_ex = GetProcAddress;
     m_opengl = pl_opengl_create(m_log, &glParams);
     if (!m_opengl) 
     {
