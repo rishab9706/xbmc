@@ -199,8 +199,10 @@ protected:
   bool IsFrameEqual(const FrameInfo& a, const FrameInfo& b);
   bool RenderParamsChanged() const;
   void SaveRenderParams();
-  bool MapFrame(pl_frame& frame, CPictureBuffer& buf, unsigned int field, pl_dovi_metadata* dovi);
   void UpdateRenderParams();
+
+  bool MapFrame(pl_frame& frame, CPictureBuffer& buf, unsigned int field, pl_dovi_metadata* dovi);
+  bool MapPlanes(pl_frame& frame);
 
   static void ShaderInfoCallback(void* priv, const pl_render_info* info);
 

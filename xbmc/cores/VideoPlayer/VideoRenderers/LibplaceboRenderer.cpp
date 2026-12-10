@@ -55,12 +55,6 @@ pl_voidfunc_t GetProcAddress(void* priv, const char* procname)
   return CEGLUtils::GetRequiredProcAddress<pl_voidfunc_t>(procname);
 }
 
-bool IsSemiPlanarFormat(AVPixelFormat format)
-{
-  return format == AV_PIX_FMT_NV12 || format == AV_PIX_FMT_P010 ||
-         format == AV_PIX_FMT_P012 || format == AV_PIX_FMT_P016;
-}
-
 /* libplacebo never removes stale cache files, so enforce the size limit here by
  * deleting the least recently written entries. */
 void PruneCacheDirectory(const std::string& dir, int64_t maxSize)
@@ -1941,73 +1935,44 @@ void CPlaceboRendererGL::SaveRenderParams()
   m_lastVideoSettings = m_videoSettings;
 }
 
+bool CPlaceboRendererGL::MapPlanes(pl_frame& frame)
+{
+  frame.num_planes = av_pix_fmt_count_planes(m_format);
+  if (frame.num_planes < 0)
+    return false;
+
+  const AVPixFmtDescriptor* desc = av_pix_fmt_desc_get(m_format);
+  for (int p = 0; p < frame.num_planes; p++)
+  {
+    pl_plane& plane = frame.planes[p];
+    for (int c = 0; c < desc->nb_components; c++)
+    {
+      if (desc->comp[c].plane == p)
+        plane.component_mapping[plane.components++] = c;
+    }
+
+    for (int c = plane.components; c < 4; c++)
+      plane.component_mapping[c] = PL_CHANNEL_NONE;
+  }
+
+  return true;
+}
+
 bool CPlaceboRendererGL::MapFrame(pl_frame& frame, CPictureBuffer& buf, unsigned int field, pl_dovi_metadata* dovi)
 {
-  // libplacebo's deinterlacer expects the full interleaved frame and
-  // reconstructs `field` from it, so wrap the full-frame planes.
-  pl_tex y_tex = nullptr, u_tex = nullptr, v_tex = nullptr;
-
-  if (IsSemiPlanarFormat(m_format))
-  {
-    // NV12/P010: Y + interleaved UV
-    y_tex = WrapGLTexture(buf.fields[FIELD_FULL][0]);
-    u_tex = WrapGLTexture(buf.fields[FIELD_FULL][1]);
-  }
-  else if (m_format == AV_PIX_FMT_YUYV422 || m_format == AV_PIX_FMT_UYVY422)
-  {
-    // Packed YUV - treat as single texture with 2 components (Y + UV packed)
-    y_tex = WrapGLTexture(buf.fields[FIELD_FULL][0]);
-  }
-  else
-  {
-    // Planar YUV: Y + U + V
-    y_tex = WrapGLTexture(buf.fields[FIELD_FULL][0]);
-    u_tex = WrapGLTexture(buf.fields[FIELD_FULL][1]);
-    v_tex = WrapGLTexture(buf.fields[FIELD_FULL][2]);
-  }
-
-  if (!y_tex)
-  {
-    CLog::Log(LOGERROR, "PlaceboRendererGL: Failed to wrap Y plane texture");
-    return false;
-  }
-
   // Set up source frame. The crop is relative to the luma plane and is
   // mapped directly onto the target, so it must describe the visible part of
   // the source instead of the whole texture.
   frame.crop = {m_sourceRect.x1, m_sourceRect.y1, m_sourceRect.x2, m_sourceRect.y2};
 
-  if (IsSemiPlanarFormat(m_format))
+  if (!MapPlanes(frame))
+    return false;
+
+  for (int p = 0; p < frame.num_planes; p++)
   {
-    frame.num_planes = 2;
-    frame.planes[0].texture = y_tex;
-    frame.planes[0].components = 1;
-    frame.planes[0].component_mapping[0] = PL_CHANNEL_Y;
-    frame.planes[1].texture = u_tex;
-    frame.planes[1].components = 2;
-    frame.planes[1].component_mapping[0] = PL_CHANNEL_CB;
-    frame.planes[1].component_mapping[1] = PL_CHANNEL_CR;
-  }
-  else if (m_format == AV_PIX_FMT_YUYV422 || m_format == AV_PIX_FMT_UYVY422)
-  {
-    frame.num_planes = 1;
-    frame.planes[0].texture = y_tex;
-    frame.planes[0].components = 2; // Packed YUV
-    frame.planes[0].component_mapping[0] = 0;
-    frame.planes[0].component_mapping[1] = 1;
-  }
-  else
-  {
-    frame.num_planes = 3;
-    frame.planes[0].texture = y_tex;
-    frame.planes[0].components = 1;
-    frame.planes[0].component_mapping[0] = PL_CHANNEL_Y;
-    frame.planes[1].texture = u_tex;
-    frame.planes[1].components = 1;
-    frame.planes[1].component_mapping[0] = PL_CHANNEL_U;
-    frame.planes[2].texture = v_tex;
-    frame.planes[2].components = 1;
-    frame.planes[2].component_mapping[0] = PL_CHANNEL_V;
+    frame.planes[p].texture = WrapGLTexture(buf.fields[FIELD_FULL][p]);
+    if (!frame.planes[p].texture)
+      return false;
   }
 
   // Set chroma location
@@ -2024,17 +1989,21 @@ bool CPlaceboRendererGL::MapFrame(pl_frame& frame, CPictureBuffer& buf, unsigned
       break;
   }
 
-  // Convert color space
+  // Plane Repr
   pl_color_repr repr = {};
   repr.levels = buf.m_srcFullRange ? PL_COLOR_LEVELS_FULL : PL_COLOR_LEVELS_LIMITED;
   repr.alpha = PL_ALPHA_NONE;
   const AVPixFmtDescriptor* desc = av_pix_fmt_desc_get(m_format);
-  if (desc && desc->comp[0].depth > 8)
-  {
-    repr.bits.sample_depth = 16;
-    repr.bits.color_depth = desc->comp[0].depth;
-    repr.bits.bit_shift = desc->comp[0].shift;
-  }
+
+  // A pl_frame has a single bit depth, so all planes are assumed to agree,
+  // using the first plane/component is only valid under that constraint.
+  // sample_depth is the wrapped texture's storage depth (e.g. 16 for a 10-bit
+  // P010 upload), while color_depth and bit_shift are the pixel format's
+  // logical depth.
+  repr.bits.sample_depth = frame.planes[0].texture->params.format->component_depth[0];
+  repr.bits.color_depth = desc->comp[0].depth;
+  repr.bits.bit_shift = desc->comp[0].shift;
+
   repr.sys = pl_system_from_av(buf.m_srcColSpace);
   if (repr.sys == PL_COLOR_SYSTEM_UNKNOWN)
   {
