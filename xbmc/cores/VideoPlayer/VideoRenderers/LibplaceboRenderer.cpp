@@ -2162,6 +2162,7 @@ void CPlaceboRendererGL::UpdateRenderParams()
   }
   params.upscaler = scaler;
   params.downscaler = scaler;
+  params.antiringing_strength = 0.6f;
 
   // Color adjustments
   pl_color_adjustment& colorAdjustment = opts->color_adjustment;
