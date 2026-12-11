@@ -17,6 +17,7 @@
 #include "VideoShaders/VideoFilterShaderGL.h"
 #include "utils/Geometry.h"
 #include "cores/VideoPlayer/VideoRenderers/Placebo/IccManager.h"
+#include "cores/VideoPlayer/VideoRenderers/Placebo/LutManager.h"
 
 extern "C" {
 #include <libavutil/mastering_display_metadata.h>
@@ -266,4 +267,5 @@ protected:
   CVideoSettings m_lastVideoSettings = {};
 
   Placebo::CIccManager m_iccManager = {};
+  Placebo::CLutManager m_lutManager = {};
 };

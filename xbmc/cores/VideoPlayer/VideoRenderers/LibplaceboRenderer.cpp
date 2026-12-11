@@ -421,8 +421,8 @@ bool CPlaceboRendererGL::InitPlacebo()
   if (!m_shaderCache && !m_iccCache)
     InitCache();
 
-  if (!m_iccManager.m_icc)
-    m_iccManager.Init(m_log, m_iccCache);
+  m_iccManager.Init(m_log, m_iccCache);
+  m_lutManager.Init();
 
   return true;
 }
@@ -1088,6 +1088,7 @@ void CPlaceboRendererGL::UnInit()
     pl_log_destroy(&m_log);
 
   m_iccManager.Close();
+  m_lutManager.Close();
 
   if (m_shaderCache)
     CLog::Log(LOGDEBUG, "PlaceboRendererGL: Shader cache holds {} objects",
@@ -2217,6 +2218,7 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
 
   CheckVideoParameters(index);
   m_iccManager.Update(m_log);
+  m_lutManager.Update();
 
   CGLStateGuard stateGuard;
 
@@ -2281,8 +2283,12 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
     const std::shared_ptr<CSettings> settings = CServiceBroker::GetSettingsComponent()->GetSettings();
     bool needsIcc = settings->GetBool("videoscreen.cmsenabled") && 
                     settings->GetInt("videoscreen.cmsmode") == CMS_MODE_PROFILE;
+    bool needs3dLut = settings->GetBool("videoscreen.cmsenabled") && 
+                    settings->GetInt("videoscreen.cmsmode") == CMS_MODE_3DLUT;
     if (needsIcc)
       target_frame.icc = m_iccManager.m_icc;
+    if (needs3dLut)
+      target_frame.lut = m_lutManager.GetLutObj();
 
     pl_color_repr target_repr = {};
     target_repr.sys = PL_COLOR_SYSTEM_RGB;
@@ -2290,10 +2296,12 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
     target_repr.alpha = PL_ALPHA_INDEPENDENT;
 
     pl_color_space target_csp = {};
-    target_csp.primaries = PL_COLOR_PRIM_BT_709;
-    target_csp.transfer = PL_COLOR_TRC_GAMMA24;
+    target_csp.primaries = needs3dLut ? m_lutManager.GetInputPrimaries() : PL_COLOR_PRIM_BT_709;
+    target_csp.transfer = PL_COLOR_TRC_GAMMA22;
     target_frame.repr = target_repr;
     target_frame.color = target_csp;
+    target_frame.color.hdr.max_luma = PL_COLOR_SDR_WHITE;
+    target_frame.color.hdr.min_luma = PL_COLOR_SDR_WHITE / 1000;
 
     if (m_passthroughHDR)
     {
