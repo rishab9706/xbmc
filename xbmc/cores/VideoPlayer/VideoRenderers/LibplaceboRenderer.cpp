@@ -1989,6 +1989,19 @@ bool CPlaceboRendererGL::MapFrame(pl_frame& frame, CPictureBuffer& buf, unsigned
       break;
   }
 
+  // Colorspace
+  pl_color_space csp = {};
+  csp.primaries = pl_primaries_from_av(buf.m_srcPrimaries);
+  csp.transfer = pl_transfer_from_av(buf.m_srcColTransfer);
+  if (csp.primaries == PL_COLOR_PRIM_UNKNOWN)
+  {
+    csp.primaries = PL_COLOR_PRIM_BT_709;
+  }
+  if (csp.transfer == PL_COLOR_TRC_UNKNOWN)
+  {
+    csp.transfer = PL_COLOR_TRC_BT_1886;
+  }
+
   // Plane Repr
   pl_color_repr repr = {};
   repr.levels = buf.m_srcFullRange ? PL_COLOR_LEVELS_FULL : PL_COLOR_LEVELS_LIMITED;
@@ -2005,23 +2018,23 @@ bool CPlaceboRendererGL::MapFrame(pl_frame& frame, CPictureBuffer& buf, unsigned
   repr.bits.bit_shift = desc->comp[0].shift;
 
   repr.sys = pl_system_from_av(buf.m_srcColSpace);
-  if (repr.sys == PL_COLOR_SYSTEM_UNKNOWN)
+  // Edge cases
+  if (buf.m_srcColSpace == AVCOL_SPC_ICTCP && 
+      buf.m_srcColTransfer == AVCOL_TRC_ARIB_STD_B67)
   {
-    repr.sys = PL_COLOR_SYSTEM_BT_709;
+    repr.sys = PL_COLOR_SYSTEM_BT_2100_HLG;
   }
-
-  // Colorspace
-  pl_color_space csp = {};
-  csp.primaries = pl_primaries_from_av(buf.m_srcPrimaries);
-  csp.transfer = pl_transfer_from_av(buf.m_srcColTransfer);
-  if (csp.primaries == PL_COLOR_PRIM_UNKNOWN)
+  else if (std::strncmp(desc->name, "xyz", 3) == 0)
+    repr.sys = PL_COLOR_SYSTEM_XYZ;
+  else if (desc->flags & AV_PIX_FMT_FLAG_RGB)
   {
-    csp.primaries = PL_COLOR_PRIM_BT_709;
+    repr.sys = PL_COLOR_SYSTEM_RGB;
+    repr.levels = PL_COLOR_LEVELS_FULL;
+    if (buf.m_srcPrimaries == AVCOL_PRI_SMPTE428)
+      repr.sys = PL_COLOR_SYSTEM_XYZ;
   }
-  if (csp.transfer == PL_COLOR_TRC_UNKNOWN)
-  {
-    csp.transfer = PL_COLOR_TRC_BT_1886;
-  }
+  else if (!pl_color_system_is_ycbcr_like(repr.sys))
+    repr.sys = pl_color_system_guess_ycbcr(m_sourceWidth, m_sourceHeight);
 
   // HDR Metadata
   pl_av_hdr_metadata avHdr = {};
