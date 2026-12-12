@@ -213,6 +213,8 @@ CPlaceboRendererGL::CPlaceboRendererGL()
   m_pboUsed = false;
 
   std::tie(m_useDithering, m_ditherDepth) = CServiceBroker::GetWinSystem()->GetDitherSettings();
+  if (m_ditherDepth == 0)
+    m_ditherDepth = GetOutputBitDepth();
 
   m_fullRange = !CServiceBroker::GetWinSystem()->UseLimitedColor();
 
@@ -2295,6 +2297,9 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
     target_repr.levels = m_fullRange ? PL_COLOR_LEVELS_FULL : PL_COLOR_LEVELS_LIMITED;
     target_repr.alpha = PL_ALPHA_INDEPENDENT;
 
+    target_repr.bits.color_depth = m_ditherDepth;
+    target_repr.bits.sample_depth = m_ditherDepth;
+
     pl_color_space target_csp = {};
     target_csp.primaries = needs3dLut ? m_lutManager.GetInputPrimaries() : PL_COLOR_PRIM_BT_709;
     target_csp.transfer = PL_COLOR_TRC_GAMMA22;
@@ -2348,7 +2353,7 @@ bool CPlaceboRendererGL::EnsureRenderTarget()
     return false;
   }
 
-  GLenum internalFormat = GetOutputFormat();
+  GLenum internalFormat = GL_RGB10_A2;
   if (!m_targetFbo.CreateAndBindToTexture(GL_TEXTURE_2D, targetWidth, targetHeight,
                                         internalFormat, GL_UNSIGNED_BYTE, GL_NEAREST))
   {
@@ -2576,8 +2581,8 @@ DEBUG_INFO_VIDEO CPlaceboRendererGL::GetDebugInfo(int idx)
     info.render += StringUtils::Format(", dither={}/{}bit", dither, m_ditherDepth);
   }
   info.render += StringUtils::Format(
-      ", target={} {}x{}, passthrough={}, tonemapactive={}",
-      GetOutputFormat() == GL_RGB10_A2 ? "RGB10_A2" : "RGBA8", m_targetWidth, m_targetHeight,
+      ", target={}x{}, passthrough={}, tonemapactive={}",
+      m_targetWidth, m_targetHeight,
       m_passthroughHDR ? "on" : "off", m_toneMap ? "on" : "off");
 
   return info;
@@ -2638,21 +2643,12 @@ AVColorPrimaries CPlaceboRendererGL::GetSrcPrimaries(AVColorPrimaries srcPrimari
   return srcPrimaries;
 }
 
-GLenum CPlaceboRendererGL::GetOutputFormat() const
+int CPlaceboRendererGL::GetOutputBitDepth() const
 {
-  if (m_useDithering && m_ditherDepth == 8)
-    return GL_RGBA8;
-  if (m_useDithering && m_ditherDepth == 10)
-    return GL_RGB10_A2;
-
   GLint r = 0;
-
   glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_BACK_LEFT,
                                         GL_FRAMEBUFFER_ATTACHMENT_RED_SIZE, &r);
   CLog::Log(LOGDEBUG, "Output bit depth: {}bit", r);
- 
-  if (r > 8)
-    return GL_RGB10_A2;
-  else
-    return GL_RGBA8;
+  
+  return r ? r : 8;
 }

@@ -150,7 +150,7 @@ protected:
   void DrawBlackBars();
 
   virtual AVPixelFormat GetSourceFormat(const VideoPicture& picture) const;
-  GLenum GetOutputFormat() const;
+  int GetOutputBitDepth() const;
 
   bool ValidateRenderer();
   virtual bool ValidateRenderTarget();
