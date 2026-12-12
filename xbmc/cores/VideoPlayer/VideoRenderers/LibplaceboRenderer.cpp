@@ -2300,8 +2300,11 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
     target_csp.transfer = PL_COLOR_TRC_GAMMA22;
     target_frame.repr = target_repr;
     target_frame.color = target_csp;
+
+    // Target max and min luminance. Icc profiles will override this.
+    // TODO: Make this a user facing option.
     target_frame.color.hdr.max_luma = PL_COLOR_SDR_WHITE;
-    target_frame.color.hdr.min_luma = PL_COLOR_SDR_WHITE / 1000;
+    target_frame.color.hdr.min_luma = 0.0f;
 
     if (m_passthroughHDR)
     {
