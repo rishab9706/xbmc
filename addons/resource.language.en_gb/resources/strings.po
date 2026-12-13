@@ -26744,3 +26744,9 @@ msgstr ""
 msgctxt "#40871"
 msgid "{0:s} Subtitles"
 msgstr ""
+
+#. label of a setting, tone mapping method
+#: xbmc/video/dialogs/GUIDialogVideoSettings.cpp
+msgctxt "#40872"
+msgid "ST2094-10-V2"
+msgstr ""

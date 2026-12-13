@@ -2185,6 +2185,9 @@ void CPlaceboRendererGL::UpdateRenderParams()
   case VS_TONEMAPMETHOD_ST2094_40:
     colorMapParams.tone_mapping_function = &pl_tone_map_st2094_40;
     break;
+  case VS_TONEMAPMETHOD_ST2094_10_V2:
+    colorMapParams.tone_mapping_function = &pl_tone_map_st2094_10_v2;
+    break;
   case VS_TONEMAPMETHOD_OFF:
   default:
     colorMapParams.tone_mapping_function = &pl_tone_map_clip;

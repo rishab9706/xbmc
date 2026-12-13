@@ -475,6 +475,7 @@ void CGUIDialogVideoSettings::InitializeSettings()
     entries.emplace_back(40867, VS_TONEMAPMETHOD_BT2390);
     entries.emplace_back(40868, VS_TONEMAPMETHOD_ST2094_10);
     entries.emplace_back(40869, VS_TONEMAPMETHOD_ST2094_40);
+    entries.emplace_back(40872, VS_TONEMAPMETHOD_ST2094_10_V2);
 
     AddSpinner(groupVideo, SETTING_VIDEO_TONEMAP_METHOD, 36553, SettingLevel::Basic,
                videoSettings.m_ToneMapMethod, entries, false, visible);
