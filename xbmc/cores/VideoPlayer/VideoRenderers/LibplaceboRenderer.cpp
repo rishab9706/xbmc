@@ -712,6 +712,8 @@ bool CPlaceboRendererGL::Flush(bool saveBuffers)
   m_bValidated = false;
   m_iYUVRenderBuffer = 0;
   m_lastFrameInfo = {};
+  m_frame = {};
+  m_dovi = {};
 
   return safe;
 }
@@ -1081,6 +1083,8 @@ void CPlaceboRendererGL::UnInit()
 
   pl_options_free(&m_options);
   m_lastFrameInfo = {};
+  m_frame = {};
+  m_dovi = {};
 
   if (m_renderer)
     pl_renderer_destroy(&m_renderer);
@@ -1925,6 +1929,7 @@ bool CPlaceboRendererGL::IsFrameEqual(const FrameInfo& a, const FrameInfo& b)
 {
   return a.pts == b.pts && a.field == b.field &&
          pl_color_space_equal(&a.csp, &b.csp) &&
+         pl_color_repr_equal(&a.repr, &b.repr) &&
          pl_rect2d_eq(a.crop, b.crop);
 }
 
@@ -1938,8 +1943,10 @@ void CPlaceboRendererGL::SaveRenderParams()
   m_lastVideoSettings = m_videoSettings;
 }
 
-bool CPlaceboRendererGL::MapPlanes(pl_frame& frame)
+bool CPlaceboRendererGL::MapPlanes(pl_frame& frame, CPictureBuffer& buf)
 {
+  frame.num_planes = 0;
+  std::memset(frame.planes, 0, sizeof(frame.planes));
   frame.num_planes = av_pix_fmt_count_planes(m_format);
   if (frame.num_planes < 0)
     return false;
@@ -1958,19 +1965,6 @@ bool CPlaceboRendererGL::MapPlanes(pl_frame& frame)
       plane.component_mapping[c] = PL_CHANNEL_NONE;
   }
 
-  return true;
-}
-
-bool CPlaceboRendererGL::MapFrame(pl_frame& frame, CPictureBuffer& buf, unsigned int field, pl_dovi_metadata* dovi)
-{
-  // Set up source frame. The crop is relative to the luma plane and is
-  // mapped directly onto the target, so it must describe the visible part of
-  // the source instead of the whole texture.
-  frame.crop = {m_sourceRect.x1, m_sourceRect.y1, m_sourceRect.x2, m_sourceRect.y2};
-
-  if (!MapPlanes(frame))
-    return false;
-
   for (int p = 0; p < frame.num_planes; p++)
   {
     frame.planes[p].texture = WrapGLTexture(buf.fields[FIELD_FULL][p]);
@@ -1978,17 +1972,32 @@ bool CPlaceboRendererGL::MapFrame(pl_frame& frame, CPictureBuffer& buf, unsigned
       return false;
   }
 
+  return true;
+}
+
+bool CPlaceboRendererGL::MapFrame(CPictureBuffer& buf, unsigned int field)
+{
+  m_frame = {};
+  m_dovi = {};
+  // Set up source frame. The crop is relative to the luma plane and is
+  // mapped directly onto the target, so it must describe the visible part of
+  // the source instead of the whole texture.
+  m_frame.crop = {m_sourceRect.x1, m_sourceRect.y1, m_sourceRect.x2, m_sourceRect.y2};
+
+  if (!MapPlanes(m_frame, buf))
+    return false;
+
   // Set chroma location
   switch (CONF_FLAGS_CHROMA_MASK(m_iFlags))
   {
     case CONF_FLAGS_CHROMA_CENTER:
-      pl_frame_set_chroma_location(&frame, PL_CHROMA_CENTER);
+      pl_frame_set_chroma_location(&m_frame, PL_CHROMA_CENTER);
       break;
     case CONF_FLAGS_CHROMA_LEFT:
-      pl_frame_set_chroma_location(&frame, PL_CHROMA_LEFT);
+      pl_frame_set_chroma_location(&m_frame, PL_CHROMA_LEFT);
       break;
     case CONF_FLAGS_CHROMA_TOPLEFT:
-      pl_frame_set_chroma_location(&frame, PL_CHROMA_TOP_LEFT);
+      pl_frame_set_chroma_location(&m_frame, PL_CHROMA_TOP_LEFT);
       break;
   }
 
@@ -2016,7 +2025,7 @@ bool CPlaceboRendererGL::MapFrame(pl_frame& frame, CPictureBuffer& buf, unsigned
   // sample_depth is the wrapped texture's storage depth (e.g. 16 for a 10-bit
   // P010 upload), while color_depth and bit_shift are the pixel format's
   // logical depth.
-  repr.bits.sample_depth = frame.planes[0].texture->params.format->component_depth[0];
+  repr.bits.sample_depth = m_frame.planes[0].texture->params.format->component_depth[0];
   repr.bits.color_depth = desc->comp[0].depth;
   repr.bits.bit_shift = desc->comp[0].shift;
 
@@ -2059,26 +2068,26 @@ bool CPlaceboRendererGL::MapFrame(pl_frame& frame, CPictureBuffer& buf, unsigned
   if (!buf.doviMetadata.empty())
   {
     pl_map_avdovi_metadata(
-        &csp, &repr, dovi,
+        &csp, &repr, &m_dovi,
         reinterpret_cast<const AVDOVIMetadata*>(buf.doviMetadata.data()));
   }
 
-  frame.repr = repr;
-  frame.color = csp;
+  m_frame.repr = repr;
+  m_frame.color = csp;
   if (field == FIELD_TOP)
   {
-    frame.field = PL_FIELD_TOP;
-    frame.first_field = m_firstField == FIELD_TOP ? PL_FIELD_TOP : PL_FIELD_BOTTOM;
+    m_frame.field = PL_FIELD_TOP;
+    m_frame.first_field = m_firstField == FIELD_TOP ? PL_FIELD_TOP : PL_FIELD_BOTTOM;
   }
   else if (field == FIELD_BOT)
   {
-    frame.field = PL_FIELD_BOTTOM;
-    frame.first_field = m_firstField == FIELD_TOP ? PL_FIELD_TOP : PL_FIELD_BOTTOM;
+    m_frame.field = PL_FIELD_BOTTOM;
+    m_frame.first_field = m_firstField == FIELD_TOP ? PL_FIELD_TOP : PL_FIELD_BOTTOM;
   }
   else
   {
-    frame.field = PL_FIELD_NONE;
-    frame.first_field = PL_FIELD_NONE;
+    m_frame.field = PL_FIELD_NONE;
+    m_frame.first_field = PL_FIELD_NONE;
   }
 
   return true;
@@ -2231,17 +2240,16 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
     return false;
 
   FrameInfo frameInfo = {};
-  pl_frame frame = {};
-  pl_dovi_metadata dovi = {};
 
   if (RenderParamsChanged())
     UpdateRenderParams();
-  if (!MapFrame(frame, buf, field, &dovi))
+  if (!MapFrame(buf, field))
     return false;
 
   frameInfo.pts = buf.pts;
   frameInfo.field = field;
-  frameInfo.csp = frame.color;
+  frameInfo.csp = m_frame.color;
+  frameInfo.repr = m_frame.repr;
   frameInfo.crop = 
   {
     .x0 = m_destRect.x1,
@@ -2316,10 +2324,10 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
 
     if (m_passthroughHDR)
     {
-      target_frame.color = frame.color;
+      target_frame.color = m_frame.color;
     }
 
-    if (!pl_render_image(m_renderer, &frame, &target_frame, &m_options->params))
+    if (!pl_render_image(m_renderer, &m_frame, &target_frame, &m_options->params))
     {
       CLog::Log(LOGERROR, "PlaceboRendererGL: Failed to render frame");
       return false;
@@ -2481,8 +2489,8 @@ DEBUG_INFO_VIDEO CPlaceboRendererGL::GetDebugInfo(int idx)
   };
 
   const char* px = av_get_pix_fmt_name(m_format);
-  const char* mt = av_color_space_name(buf.m_srcColSpace);
-  const char* tr = av_color_transfer_name(buf.m_srcColTransfer);
+  const char* mt = pl_color_system_name(m_frame.repr.sys);
+  const char* tr = pl_color_transfer_name(m_frame.color.transfer);
 
   const std::string pixel = px ? px : "unknown";
   const std::string matrix = mt ? mt : "unknown";
@@ -2494,7 +2502,7 @@ DEBUG_INFO_VIDEO CPlaceboRendererGL::GetDebugInfo(int idx)
   const int rangeMax = buf.m_srcFullRange ? maxVal - 1 : (maxVal * 235) / 256;
 
   info.videoSource = StringUtils::Format(
-      "Source: {}x{}, fr: {:.3f}, pixel: {} {}-bit, range: {}-{}, matx: {}, trc: {}",
+      "Source: {}x{}, fr: {:.3f}, pixel: {} {}-bit, range: {}-{}\n matx: {}\n trc: {}",
       m_sourceWidth, m_sourceHeight, m_fps, pixel, bits, rangeMin, rangeMax, matrix, transfer);
 
   info.metaPrim = "Primaries (meta): ";

@@ -131,6 +131,7 @@ protected:
     double pts;
     unsigned int field;
     pl_color_space csp;
+    pl_color_repr repr;
     pl_rect2df crop;
   };
 
@@ -202,8 +203,8 @@ protected:
   void SaveRenderParams();
   void UpdateRenderParams();
 
-  bool MapFrame(pl_frame& frame, CPictureBuffer& buf, unsigned int field, pl_dovi_metadata* dovi);
-  bool MapPlanes(pl_frame& frame);
+  bool MapFrame(CPictureBuffer& buf, unsigned int field);
+  bool MapPlanes(pl_frame& frame, CPictureBuffer& buf);
 
   static void ShaderInfoCallback(void* priv, const pl_render_info* info);
 
@@ -235,7 +236,11 @@ protected:
   bool m_streamIsHDR{false};
   bool m_passthroughHDR = false;
   bool m_hdrFboActive{false};
+
+  // Source frame
   FrameInfo m_lastFrameInfo = {};
+  pl_frame m_frame = {};
+  pl_dovi_metadata m_dovi = {};
 
   std::array<ShaderPassInfo, MAX_SHADER_PASSES> m_shaderPasses = {};
   int m_shaderPassCount = 0;
