@@ -2006,13 +2006,9 @@ bool CPlaceboRendererGL::MapFrame(CPictureBuffer& buf, unsigned int field)
   csp.primaries = pl_primaries_from_av(buf.m_srcPrimaries);
   csp.transfer = pl_transfer_from_av(buf.m_srcColTransfer);
   if (csp.primaries == PL_COLOR_PRIM_UNKNOWN)
-  {
-    csp.primaries = PL_COLOR_PRIM_BT_709;
-  }
+    csp.primaries = pl_color_primaries_guess(m_sourceWidth, m_sourceHeight);
   if (csp.transfer == PL_COLOR_TRC_UNKNOWN)
-  {
     csp.transfer = PL_COLOR_TRC_BT_1886;
-  }
 
   // Plane Repr
   pl_color_repr repr = {};
