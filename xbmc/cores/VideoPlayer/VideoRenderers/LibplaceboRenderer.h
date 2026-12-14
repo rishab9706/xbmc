@@ -124,6 +124,7 @@ protected:
     bool hasDynamicMetadata = false;
     AVDynamicHDRPlus dynamicMetadata;
     std::vector<uint8_t> doviMetadata;
+    bool isDoviFel = false;
   };
 
   struct FrameInfo

@@ -551,6 +551,7 @@ void CPlaceboRendererGL::AddVideoPicture(const VideoPicture &picture, int index)
   buf.hasDynamicMetadata = picture.hasDynamicMetadata;
   buf.dynamicMetadata = picture.dynamicMetadata;
   buf.doviMetadata = picture.doviMetadata;
+  buf.isDoviFel = picture.strDVELType == "FEL";
 }
 
 void CPlaceboRendererGL::ReleaseBuffer(int idx)
@@ -2061,7 +2062,9 @@ bool CPlaceboRendererGL::MapFrame(CPictureBuffer& buf, unsigned int field)
   pl_map_hdr_metadata(&csp.hdr, &avHdr);
 
   // Dovi Metadata
-  if (!buf.doviMetadata.empty())
+  // Does not map the metadata for Full Enhancement Layer as
+  // the enhancement layer is discarded by kodi
+  if (!buf.doviMetadata.empty() && !buf.isDoviFel)
   {
     pl_map_avdovi_metadata(
         &csp, &repr, &m_dovi,
@@ -2478,12 +2481,6 @@ DEBUG_INFO_VIDEO CPlaceboRendererGL::GetDebugInfo(int idx)
   if (idx < 0 || idx >= m_NumYUVBuffers)
     return info;
 
-  const CPictureBuffer& buf = m_buffers[idx];
-  const auto toDouble = [](const AVRational& r)
-  {
-    return r.den ? static_cast<double>(r.num) / r.den : 0.0;
-  };
-
   const char* px = av_get_pix_fmt_name(m_format);
   const char* mt = pl_color_system_name(m_frame.repr.sys);
   const char* tr = pl_color_transfer_name(m_frame.color.transfer);
@@ -2492,40 +2489,37 @@ DEBUG_INFO_VIDEO CPlaceboRendererGL::GetDebugInfo(int idx)
   const std::string matrix = mt ? mt : "unknown";
   const std::string transfer = tr ? tr : "unknown";
 
-  const int bits = buf.m_srcBits > 0 ? buf.m_srcBits : 8;
+  const int bits = m_frame.repr.bits.color_depth;
   const int maxVal = 1 << std::min(bits, 16);
-  const int rangeMin = buf.m_srcFullRange ? 0 : (maxVal * 16) / 256;
-  const int rangeMax = buf.m_srcFullRange ? maxVal - 1 : (maxVal * 235) / 256;
+  const int rangeMin = m_frame.repr.levels == PL_COLOR_LEVELS_FULL ? 0 : (maxVal * 16) / 256;
+  const int rangeMax = m_frame.repr.levels == PL_COLOR_LEVELS_FULL ? maxVal - 1 : (maxVal * 235) / 256;
 
   info.videoSource = StringUtils::Format(
-      "Source: {}x{}, fr: {:.3f}, pixel: {} {}-bit, range: {}-{}\n matx: {}\n trc: {}",
+      "Source: {}x{}, fr: {:.3f}, pixel: {} {}-bit, range: {}-{}\n Matrix: {}\n Transfer: {}",
       m_sourceWidth, m_sourceHeight, m_fps, pixel, bits, rangeMin, rangeMax, matrix, transfer);
 
   info.metaPrim = "Primaries (meta): ";
-  if (buf.hasDisplayMetadata && buf.displayMetadata.has_primaries &&
-      buf.displayMetadata.display_primaries[0][0].num)
+  if (pl_primaries_valid(&m_frame.color.hdr.prim))
   {
-    const AVMasteringDisplayMetadata& md = buf.displayMetadata;
     info.metaPrim += StringUtils::Format(
         "R({:.3f} {:.3f}), G({:.3f} {:.3f}), B({:.3f} {:.3f}), WP({:.3f} {:.3f})",
-        toDouble(md.display_primaries[0][0]), toDouble(md.display_primaries[0][1]),
-        toDouble(md.display_primaries[1][0]), toDouble(md.display_primaries[1][1]),
-        toDouble(md.display_primaries[2][0]), toDouble(md.display_primaries[2][1]),
-        toDouble(md.white_point[0]), toDouble(md.white_point[1]));
+        m_frame.color.hdr.prim.red.x, m_frame.color.hdr.prim.red.y,
+        m_frame.color.hdr.prim.green.x, m_frame.color.hdr.prim.green.y,
+        m_frame.color.hdr.prim.blue.x, m_frame.color.hdr.prim.blue.y,
+        m_frame.color.hdr.prim.white.x, m_frame.color.hdr.prim.white.y);
   }
   else
     info.metaPrim += "none";
 
   info.metaLight = "HDR light (meta): ";
-  if (buf.hasDisplayMetadata && buf.displayMetadata.has_luminance &&
-      buf.displayMetadata.max_luminance.num)
+  if (pl_color_space_is_hdr(&m_frame.color))
   {
     info.metaLight += StringUtils::Format(
-        "max ML: {:.0f}, min ML: {:.4f}", toDouble(buf.displayMetadata.max_luminance),
-        toDouble(buf.displayMetadata.min_luminance));
-    if (buf.hasLightMetadata && buf.lightMetadata.MaxCLL)
+        "max ML: {:.0f}, min ML: {:.4f}", m_frame.color.hdr.max_luma,
+        m_frame.color.hdr.min_luma);
+    if (m_frame.color.hdr.max_cll)
       info.metaLight += StringUtils::Format(", max CLL: {}, max FALL: {}",
-                                            buf.lightMetadata.MaxCLL, buf.lightMetadata.MaxFALL);
+                                            m_frame.color.hdr.max_cll, m_frame.color.hdr.max_fall);
   }
   else
     info.metaLight += "none";
@@ -2537,15 +2531,15 @@ DEBUG_INFO_VIDEO CPlaceboRendererGL::GetDebugInfo(int idx)
   for (int i = 0; i < m_shaderPassCount; ++i)
   {
     const ShaderPassInfo& pass = m_shaderPasses[i];
-    info.shader += StringUtils::Format("\n    {}: {} | avg {:.3f}ms peak {:.3f}ms", i,
+    info.shader += StringUtils::Format("\n\\h\\h\\h\\h{} | avg {:.3f}ms peak {:.3f}ms",
                                         pass.description.empty() ? "?" : pass.description,
                                         pass.avg / 1e6, pass.peak / 1e6);
     totalShaderTime += pass.last / 1e6;
   }
-  info.shader += StringUtils::Format("\n  Render time: {:.3f}ms", totalShaderTime);
+  info.shader += StringUtils::Format("\n\\h\\hRender time: {:.3f}ms", totalShaderTime);
 
   if (m_shaderCache)
-    info.shader += StringUtils::Format("\n  cache: {} objects", pl_cache_objects(m_shaderCache));
+    info.shader += StringUtils::Format("\n\\h\\hcache: {} objects", pl_cache_objects(m_shaderCache));
 
   info.render = "Render:";
   if (m_options)
