@@ -541,13 +541,11 @@ void CRenderManager::CreateRenderer()
 
       m_pRenderer = VIDEOPLAYER::CRendererFactory::CreateRenderer(id, buffer);
       if (m_pRenderer)
+      {
         return;
+      }
     }
-
-    // Hardware renderers only accept their own buffer types; use the generic
-    // renderer for software-decoded pictures.
-    if (!m_pRenderer)
-      m_pRenderer = VIDEOPLAYER::CRendererFactory::CreateRenderer("default", buffer);
+    m_pRenderer = VIDEOPLAYER::CRendererFactory::CreateRenderer("default", buffer);
   }
 }
 

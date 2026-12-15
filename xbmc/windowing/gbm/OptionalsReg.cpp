@@ -16,10 +16,10 @@
 
 #include <va/va_drm.h>
 #if defined(HAS_GL)
-#include "cores/VideoPlayer/VideoRenderers/HwDecRender/RendererVAAPIGL.h"
-#endif
 #if defined(HAS_PLACEBO)
 #include "cores/VideoPlayer/VideoRenderers/HwDecRender/RendererPlaceboVAAPI.h"
+#endif
+#include "cores/VideoPlayer/VideoRenderers/HwDecRender/RendererVAAPIGL.h"
 #endif
 #if defined(HAS_GLES)
 #include "cores/VideoPlayer/VideoRenderers/HwDecRender/RendererVAAPIGLES.h"
