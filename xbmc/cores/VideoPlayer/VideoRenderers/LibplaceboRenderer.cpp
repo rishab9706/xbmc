@@ -9,7 +9,6 @@
 #include "filesystem/File.h"
 #include "filesystem/SpecialProtocol.h"
 #include "rendering/GLExtensions.h"
-#include "rendering/MatrixGL.h"
 #include "rendering/gl/RenderSystemGL.h"
 #include "utils/GLUtils.h"
 #include "utils/StringUtils.h"
@@ -267,7 +266,6 @@ bool CPlaceboRendererGL::ValidateRenderTarget()
     for (int i = 0; i < m_NumYUVBuffers; i++)
       CreateTexture(i);
 
-    m_lastFrameInfo = {};
     m_bValidated = true;
     return true;
   }
@@ -306,19 +304,30 @@ void CPlaceboRendererGL::ShaderInfoCallback(void* priv, const pl_render_info* in
   if (!info || !info->pass || !info->pass->shader)
     return;
 
-  if (info->stage != PL_RENDER_STAGE_FRAME)
-    return;
-
   if (info->index < 0)
     return;
 
-  ShaderPassInfo& pass = self->m_shaderPasses[info->index];
-  const char* description = info->pass->shader->description;
-  pass.description = description ? description : "";
-  pass.last = info->pass->last;
-  pass.avg = info->pass->average;
-  pass.peak = info->pass->peak;
-  self->m_shaderPassCount = info->index + 1;
+  if (info->stage == PL_RENDER_STAGE_FRAME)
+  {
+    ShaderPassInfo& pass = self->m_shaderFreshPasses[info->index];
+    const char* description = info->pass->shader->description;
+    pass.description = description ? description : "";
+    pass.last = info->pass->last;
+    pass.avg = info->pass->average;
+    pass.peak = info->pass->peak;
+    self->m_shaderFreshCount = info->index + 1;
+  }
+
+  if (info->stage == PL_RENDER_STAGE_BLEND)
+  {
+    ShaderPassInfo& pass = self->m_shaderRedrawPasses[info->index];
+    const char* description = info->pass->shader->description;
+    pass.description = description ? description : "";
+    pass.last = info->pass->last;
+    pass.avg = info->pass->average;
+    pass.peak = info->pass->peak;
+    self->m_shaderRedrawCount = info->index + 1;
+  }
 }
 
 void CPlaceboRendererGL::InitCache()
@@ -446,16 +455,8 @@ bool CPlaceboRendererGL::Configure(const VideoPicture &picture, float fps, unsig
   if (!InitPlacebo())
     return false;
 
-  if (!m_videoFilterShader)
-  {
-    m_videoFilterShader = std::make_unique<Shaders::GL::DefaultFilterShader>();
-    if (!m_videoFilterShader->CompileAndLink())
-    {
-      CLog::Log(LOGERROR, "PlaceboRendererGL::InitPlacebo: video filter shader failed");
-      m_videoFilterShader.reset();
-      return false;
-    }
-  }
+  pl_renderer_flush_cache(m_renderer);
+  m_frameCounter = 0;
 
   m_sourceWidth = picture.iWidth;
   m_sourceHeight = picture.iHeight;
@@ -497,8 +498,6 @@ bool CPlaceboRendererGL::Configure(const VideoPicture &picture, float fps, unsig
   if (m_passthroughHDR && !m_hdrFboActive)
     CLog::Log(LOGWARNING, "PlaceboRendererGL::Configure: HDR passthrough active but GUI "
                           "compositing not supported by windowing system");
-
-  m_lastFrameInfo = {};
 
   return true;
 }
@@ -542,6 +541,9 @@ void CPlaceboRendererGL::AddVideoPicture(const VideoPicture &picture, int index)
   buf.m_srcFullRange = picture.color_range == 1;
   buf.m_srcBits = picture.colorBits;
   buf.pts = picture.pts;
+  buf.frameCounter = ++m_frameCounter;
+  buf.frame = {};
+  buf.dovi = {};
 
   buf.hasDisplayMetadata = picture.hasDisplayMetadata;
   buf.displayMetadata = picture.displayMetadata;
@@ -712,9 +714,6 @@ bool CPlaceboRendererGL::Flush(bool saveBuffers)
   glFinish();
   m_bValidated = false;
   m_iYUVRenderBuffer = 0;
-  m_lastFrameInfo = {};
-  m_frame = {};
-  m_dovi = {};
 
   return safe;
 }
@@ -731,11 +730,7 @@ void CPlaceboRendererGL::Update()
 void CPlaceboRendererGL::RenderUpdate(int index, int index2, bool clear, unsigned int flags, unsigned int alpha)
 {
   m_renderAlpha = alpha;
-
-  if (index2 >= 0)
-    m_iYUVRenderBuffer = index2;
-  else
-    m_iYUVRenderBuffer = index;
+  m_iYUVRenderBuffer = index;
 
   if (!ValidateRenderer())
   {
@@ -756,35 +751,10 @@ void CPlaceboRendererGL::RenderUpdate(int index, int index2, bool clear, unsigne
       ClearBackBuffer();
   }
 
-  if (alpha < 255)
-  {
-    glEnable(GL_BLEND);
-    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-  }
-  else
-  {
-    glDisable(GL_BLEND);
-  }
-
-  if (m_videoFilterShader)
-    m_videoFilterShader->SetAlpha(m_renderAlpha/255.0f);
-
-  if (!Render(flags, m_iYUVRenderBuffer) && clear)
+  if (!Render(flags, index, index2) && clear)
     ClearBackBuffer();
 
-  if (index2 >= 0)
-  {
-    m_iYUVRenderBuffer = index;
-    m_renderAlpha = alpha / 2;
-    glEnable(GL_BLEND);
-    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    if (m_videoFilterShader)
-      m_videoFilterShader->SetAlpha(m_renderAlpha/255.0f);
-    Render(flags, m_iYUVRenderBuffer);
-  }
-
   VerifyGLState();
-  glEnable(GL_BLEND);
   glFlush();
 }
 
@@ -841,99 +811,6 @@ void CPlaceboRendererGL::ClearBackBufferQuad()
   glDeleteBuffers(1, &vertexVBO);
 
   m_renderSystem->DisableShader();
-}
-
-void CPlaceboRendererGL::BlitTarget(CRect& dstRect)
-{
-  if (!m_videoFilterShader || !m_targetFbo.Texture() ||
-      m_targetWidth <= 0 || m_targetHeight <= 0)
-    return;
-
-  // libplacebo renders into the offscreen target; composite it onto the backbuffer.
-  glActiveTexture(GL_TEXTURE0);
-  m_targetFbo.SetFiltering(GL_TEXTURE_2D, GL_NEAREST);
-
-  m_videoFilterShader->SetSourceTexture(0);
-  m_videoFilterShader->SetHeight(m_targetHeight);
-  m_videoFilterShader->SetWidth(m_targetWidth);
-  m_videoFilterShader->SetMatrices(glMatrixProject.Get(), glMatrixModview.Get());
-  m_videoFilterShader->Enable();
-
-  struct PackedVertex
-  {
-    float x, y, z;
-    float u1, v1;
-  } vertex[4];
-
-  float x1 = dstRect.x1 / m_targetWidth;
-  float y1 = dstRect.y1 / m_targetHeight;
-  float x2 = dstRect.x2 / m_targetWidth;
-  float y2 = dstRect.y2 / m_targetHeight;
-
-  // Setup vertex position values
-  // top left
-  vertex[0].x = m_rotatedDestCoords[0].x;
-  vertex[0].y = m_rotatedDestCoords[0].y;
-  vertex[0].z = 0.0f;
-  vertex[0].u1 = x1;
-  vertex[0].v1 = y1;
-
-  // top right
-  vertex[1].x = m_rotatedDestCoords[1].x;
-  vertex[1].y = m_rotatedDestCoords[1].y;
-  vertex[1].z = 0.0f;
-  vertex[1].u1 = x2;
-  vertex[1].v1 = y1;
-
-  // bottom right
-  vertex[2].x = m_rotatedDestCoords[2].x;
-  vertex[2].y = m_rotatedDestCoords[2].y;
-  vertex[2].z = 0.0f;
-  vertex[2].u1 = x2;
-  vertex[2].v1 = y2;
-
-  // bottom left
-  vertex[3].x = m_rotatedDestCoords[3].x;
-  vertex[3].y = m_rotatedDestCoords[3].y;
-  vertex[3].z = 0.0f;
-  vertex[3].u1 = x1;
-  vertex[3].v1 = y2;
-  const GLubyte idx[4] = {0, 1, 3, 2};
-
-  GLuint vertexVBO = 0;
-  GLuint indexVBO = 0;
-  glGenBuffers(1, &vertexVBO);
-  glBindBuffer(GL_ARRAY_BUFFER, vertexVBO);
-  glBufferData(GL_ARRAY_BUFFER, sizeof(vertex), vertex, GL_STATIC_DRAW);
-
-  const GLint vertLoc = m_videoFilterShader->GetVertexLoc();
-  const GLint loc = m_videoFilterShader->GetCoordLoc();
-
-  glVertexAttribPointer(vertLoc, 3, GL_FLOAT, 0, sizeof(PackedVertex),
-                        reinterpret_cast<const GLvoid*>(offsetof(PackedVertex, x)));
-  glVertexAttribPointer(loc, 2, GL_FLOAT, 0, sizeof(PackedVertex),
-                        reinterpret_cast<const GLvoid*>(offsetof(PackedVertex, u1)));
-
-  glEnableVertexAttribArray(vertLoc);
-  glEnableVertexAttribArray(loc);
-
-  glGenBuffers(1, &indexVBO);
-  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexVBO);
-  glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(idx), idx, GL_STATIC_DRAW);
-
-  glDrawElements(GL_TRIANGLE_STRIP, 4, GL_UNSIGNED_BYTE, nullptr);
-
-  glDisableVertexAttribArray(loc);
-  glDisableVertexAttribArray(vertLoc);
-
-  glBindBuffer(GL_ARRAY_BUFFER, 0);
-  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
-  glDeleteBuffers(1, &vertexVBO);
-  glDeleteBuffers(1, &indexVBO);
-
-  m_videoFilterShader->Disable();
-
-  glBindTexture(GL_TEXTURE_2D, 0);
 }
 
 //draw black bars around the video quad, this is more efficient than glClear()
@@ -1076,16 +953,11 @@ void CPlaceboRendererGL::UnInit()
 
   if (m_targetTex)
     pl_tex_destroy(m_gpu, &m_targetTex);
-  m_targetFbo.Cleanup();
+  m_targetFboId = 0;
   m_targetWidth = 0;
   m_targetHeight = 0;
 
-  m_videoFilterShader.reset();
-
   pl_options_free(&m_options);
-  m_lastFrameInfo = {};
-  m_frame = {};
-  m_dovi = {};
 
   if (m_renderer)
     pl_renderer_destroy(&m_renderer);
@@ -1127,7 +999,7 @@ bool CPlaceboRendererGL::IsGuiLayer()
   return !m_hdrFboActive;
 }
 
-bool CPlaceboRendererGL::Render(unsigned int flags, int renderBuffer)
+bool CPlaceboRendererGL::Render(unsigned int flags, int renderBuffer, int renderBuffer2)
 {
   // obtain current field, if interlaced
   if( flags & RENDER_FLAG_TOP)
@@ -1164,8 +1036,20 @@ bool CPlaceboRendererGL::Render(unsigned int flags, int renderBuffer)
     return false;
   }
 
-  if (!RenderPlacebo(renderBuffer, m_currentField))
+  // The previous frame may never have been presented (e.g. skipped as
+  // late), in which case its textures were never uploaded.
+  int secondBuffer = renderBuffer2;
+  if (secondBuffer >= 0 && secondBuffer != renderBuffer &&
+      !UploadTexture(secondBuffer))
+  {
+    secondBuffer = -1;
+  }
+
+  if (!RenderPlacebo(renderBuffer, secondBuffer, m_currentField))
     return false;
+
+  if (secondBuffer >= 0 && secondBuffer != renderBuffer)
+    AfterRenderHook(secondBuffer);
   AfterRenderHook(renderBuffer);
   return true;
 }
@@ -1926,14 +1810,6 @@ void CPlaceboRendererGL::UnBindPbo(CPictureBuffer& buff)
   }
 }
 
-bool CPlaceboRendererGL::IsFrameEqual(const FrameInfo& a, const FrameInfo& b)
-{
-  return a.pts == b.pts && a.field == b.field &&
-         pl_color_space_equal(&a.csp, &b.csp) &&
-         pl_color_repr_equal(&a.repr, &b.repr) &&
-         pl_rect2d_eq(a.crop, b.crop);
-}
-
 bool CPlaceboRendererGL::RenderParamsChanged() const
 {
   return m_videoSettings != m_lastVideoSettings;
@@ -1976,29 +1852,32 @@ bool CPlaceboRendererGL::MapPlanes(pl_frame& frame, CPictureBuffer& buf)
   return true;
 }
 
-bool CPlaceboRendererGL::MapFrame(CPictureBuffer& buf, unsigned int field)
+bool CPlaceboRendererGL::MapFrame(CPictureBuffer& buf,
+                                  unsigned int field,
+                                  pl_frame& frame,
+                                  pl_dovi_metadata& dovi)
 {
-  m_frame = {};
-  m_dovi = {};
+  frame = {};
+  dovi = {};
   // Set up source frame. The crop is relative to the luma plane and is
   // mapped directly onto the target, so it must describe the visible part of
   // the source instead of the whole texture.
-  m_frame.crop = {m_sourceRect.x1, m_sourceRect.y1, m_sourceRect.x2, m_sourceRect.y2};
+  frame.crop = {m_sourceRect.x1, m_sourceRect.y1, m_sourceRect.x2, m_sourceRect.y2};
 
-  if (!MapPlanes(m_frame, buf))
+  if (!MapPlanes(frame, buf))
     return false;
 
   // Set chroma location
   switch (CONF_FLAGS_CHROMA_MASK(m_iFlags))
   {
     case CONF_FLAGS_CHROMA_CENTER:
-      pl_frame_set_chroma_location(&m_frame, PL_CHROMA_CENTER);
+      pl_frame_set_chroma_location(&frame, PL_CHROMA_CENTER);
       break;
     case CONF_FLAGS_CHROMA_LEFT:
-      pl_frame_set_chroma_location(&m_frame, PL_CHROMA_LEFT);
+      pl_frame_set_chroma_location(&frame, PL_CHROMA_LEFT);
       break;
     case CONF_FLAGS_CHROMA_TOPLEFT:
-      pl_frame_set_chroma_location(&m_frame, PL_CHROMA_TOP_LEFT);
+      pl_frame_set_chroma_location(&frame, PL_CHROMA_TOP_LEFT);
       break;
   }
 
@@ -2022,7 +1901,7 @@ bool CPlaceboRendererGL::MapFrame(CPictureBuffer& buf, unsigned int field)
   // sample_depth is the wrapped texture's storage depth (e.g. 16 for a 10-bit
   // P010 upload), while color_depth and bit_shift are the pixel format's
   // logical depth.
-  repr.bits.sample_depth = m_frame.planes[0].texture->params.format->component_depth[0];
+  repr.bits.sample_depth = frame.planes[0].texture->params.format->component_depth[0];
   repr.bits.color_depth = desc->comp[0].depth;
   repr.bits.bit_shift = desc->comp[0].shift;
 
@@ -2067,26 +1946,26 @@ bool CPlaceboRendererGL::MapFrame(CPictureBuffer& buf, unsigned int field)
   if (!buf.doviMetadata.empty() && !buf.isDoviFel)
   {
     pl_map_avdovi_metadata(
-        &csp, &repr, &m_dovi,
+        &csp, &repr, &dovi,
         reinterpret_cast<const AVDOVIMetadata*>(buf.doviMetadata.data()));
   }
 
-  m_frame.repr = repr;
-  m_frame.color = csp;
+  frame.repr = repr;
+  frame.color = csp;
   if (field == FIELD_TOP)
   {
-    m_frame.field = PL_FIELD_TOP;
-    m_frame.first_field = m_firstField == FIELD_TOP ? PL_FIELD_TOP : PL_FIELD_BOTTOM;
+    frame.field = PL_FIELD_TOP;
+    frame.first_field = m_firstField == FIELD_TOP ? PL_FIELD_TOP : PL_FIELD_BOTTOM;
   }
   else if (field == FIELD_BOT)
   {
-    m_frame.field = PL_FIELD_BOTTOM;
-    m_frame.first_field = m_firstField == FIELD_TOP ? PL_FIELD_TOP : PL_FIELD_BOTTOM;
+    frame.field = PL_FIELD_BOTTOM;
+    frame.first_field = m_firstField == FIELD_TOP ? PL_FIELD_TOP : PL_FIELD_BOTTOM;
   }
   else
   {
-    m_frame.field = PL_FIELD_NONE;
-    m_frame.first_field = PL_FIELD_NONE;
+    frame.field = PL_FIELD_NONE;
+    frame.first_field = PL_FIELD_NONE;
   }
 
   return true;
@@ -2213,11 +2092,25 @@ void CPlaceboRendererGL::UpdateRenderParams()
   params.info_priv = static_cast<void *>(this);
 }
 
+uint64_t CPlaceboRendererGL::GetFrameSig(const CPictureBuffer& buf, unsigned int field)
+{
+  static constexpr uint64_t goldenRatio = UINT64_C(0x9e3779b97f4a7c15);
+  auto hashMerge = [](uint64_t& accum, uint64_t hash)
+  {
+    accum ^= hash + goldenRatio + (accum << 6) + (accum >> 2);
+  };
+
+  uint64_t sig = 0xe3022ac32ae7767b;
+  hashMerge(sig, buf.frameCounter);
+  hashMerge(sig, static_cast<uint64_t>(field));
+  return sig;
+}
+
 //********************************************************************************************************
 // Libplacebo rendering
 //********************************************************************************************************
 
-bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
+bool CPlaceboRendererGL::RenderPlacebo(int index, int index2, int field)
 {
   if (!m_renderer || !m_opengl || !m_gpu || !m_options)
     return false;
@@ -2238,116 +2131,142 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int field)
   if (!EnsureRenderTarget())
     return false;
 
-  FrameInfo frameInfo = {};
-
   if (RenderParamsChanged())
     UpdateRenderParams();
-  if (!MapFrame(buf, field))
+
+  if (!MapFrame(buf, field, buf.frame, buf.dovi))
     return false;
 
-  frameInfo.pts = buf.pts;
-  frameInfo.field = field;
-  frameInfo.csp = m_frame.color;
-  frameInfo.repr = m_frame.repr;
-  frameInfo.crop = 
+  pl_frame target_frame = {};
+  target_frame.num_planes = 1;
+  target_frame.planes[0].texture = m_targetTex;
+  target_frame.planes[0].flipped = true;
+  target_frame.planes[0].components = 3;
+  target_frame.planes[0].component_mapping[0] = PL_CHANNEL_R;
+  target_frame.planes[0].component_mapping[1] = PL_CHANNEL_G;
+  target_frame.planes[0].component_mapping[2] = PL_CHANNEL_B;
+
+  target_frame.crop = {m_destRect.x1, m_destRect.y1,
+                       m_destRect.x2, m_destRect.y2};
+
+  switch (m_renderOrientation)
   {
-    .x0 = m_destRect.x1,
-    .y0 = m_destRect.y1,
-    .x1 = m_destRect.x2,
-    .y1 = m_destRect.y2
-  };
-
-  // The expensive libplacebo passes only need to run when the frame, the
-  // geometry or the render parameters change; repeated vsyncs just re-composite
-  // the cached result.
-  const bool needsRender = !IsFrameEqual(frameInfo, m_lastFrameInfo) || RenderParamsChanged();
-
-  if (needsRender)
-  {
-    // Render into the offscreen target, which is composited onto the
-    // backbuffer below.
-    pl_frame target_frame = {};
-    target_frame.num_planes = 1;
-    target_frame.planes[0].texture = m_targetTex;
-    target_frame.planes[0].components = 3;
-    target_frame.planes[0].component_mapping[0] = PL_CHANNEL_R;
-    target_frame.planes[0].component_mapping[1] = PL_CHANNEL_G;
-    target_frame.planes[0].component_mapping[2] = PL_CHANNEL_B;
-
-    target_frame.crop = {m_destRect.x1, m_destRect.y1, 
-                         m_destRect.x2, m_destRect.y2};
-
-    switch (m_renderOrientation)
-    {
-    case 90:
-      target_frame.rotation = PL_ROTATION_90;
-      break;
-    case 180:
-      target_frame.rotation = PL_ROTATION_180;
-      break;
-    case 270:
-      target_frame.rotation = PL_ROTATION_270;
-      break;
-    default:
-      target_frame.rotation = PL_ROTATION_0;
-    }
-
-    const std::shared_ptr<CSettings> settings = CServiceBroker::GetSettingsComponent()->GetSettings();
-    bool needsIcc = settings->GetBool("videoscreen.cmsenabled") && 
-                    settings->GetInt("videoscreen.cmsmode") == CMS_MODE_PROFILE;
-    bool needs3dLut = settings->GetBool("videoscreen.cmsenabled") && 
-                    settings->GetInt("videoscreen.cmsmode") == CMS_MODE_3DLUT;
-    if (needsIcc)
-      target_frame.icc = m_iccManager.m_icc;
-    if (needs3dLut)
-      target_frame.lut = m_lutManager.GetLutObj();
-
-    pl_color_repr target_repr = {};
-    target_repr.sys = PL_COLOR_SYSTEM_RGB;
-    target_repr.levels = m_fullRange ? PL_COLOR_LEVELS_FULL : PL_COLOR_LEVELS_LIMITED;
-    target_repr.alpha = PL_ALPHA_INDEPENDENT;
-
-    target_repr.bits.color_depth = m_ditherDepth;
-    target_repr.bits.sample_depth = m_ditherDepth;
-
-    pl_color_space target_csp = {};
-    target_csp.primaries = needs3dLut ? m_lutManager.GetInputPrimaries() : PL_COLOR_PRIM_BT_709;
-    target_csp.transfer = PL_COLOR_TRC_GAMMA22;
-    target_frame.repr = target_repr;
-    target_frame.color = target_csp;
-
-    // Target max and min luminance. Icc profiles will override this.
-    // TODO: Make this a user facing option.
-    target_frame.color.hdr.max_luma = PL_COLOR_SDR_WHITE;
-    target_frame.color.hdr.min_luma = 0.0f;
-
-    if (m_passthroughHDR)
-    {
-      target_frame.color = m_frame.color;
-    }
-
-    if (!pl_render_image(m_renderer, &m_frame, &target_frame, &m_options->params))
-    {
-      CLog::Log(LOGERROR, "PlaceboRendererGL: Failed to render frame");
-      return false;
-    }
-
-    m_lastFrameInfo = frameInfo;
-    SaveRenderParams();
+  case 90:
+    target_frame.rotation = PL_ROTATION_90;
+    break;
+  case 180:
+    target_frame.rotation = PL_ROTATION_180;
+    break;
+  case 270:
+    target_frame.rotation = PL_ROTATION_270;
+    break;
+  default:
+    target_frame.rotation = PL_ROTATION_0;
   }
 
-  stateGuard.Restore();
-  BlitTarget(m_destRect);
+  const std::shared_ptr<CSettings> settings = CServiceBroker::GetSettingsComponent()->GetSettings();
+  bool needsIcc = settings->GetBool("videoscreen.cmsenabled") &&
+                  settings->GetInt("videoscreen.cmsmode") == CMS_MODE_PROFILE;
+  bool needs3dLut = settings->GetBool("videoscreen.cmsenabled") &&
+                  settings->GetInt("videoscreen.cmsmode") == CMS_MODE_3DLUT;
+  if (needsIcc)
+    target_frame.icc = m_iccManager.m_icc;
+  if (needs3dLut)
+    target_frame.lut = m_lutManager.GetLutObj();
 
+  pl_color_repr target_repr = {};
+  target_repr.sys = PL_COLOR_SYSTEM_RGB;
+  target_repr.levels = m_fullRange ? PL_COLOR_LEVELS_FULL : PL_COLOR_LEVELS_LIMITED;
+  target_repr.alpha = PL_ALPHA_INDEPENDENT;
+
+  target_repr.bits.color_depth = m_ditherDepth;
+  target_repr.bits.sample_depth = m_ditherDepth;
+
+  pl_color_space target_csp = {};
+  target_csp.primaries = needs3dLut ? m_lutManager.GetInputPrimaries() : PL_COLOR_PRIM_BT_709;
+  target_csp.transfer = PL_COLOR_TRC_GAMMA22;
+  target_frame.repr = target_repr;
+  target_frame.color = target_csp;
+
+  // Target max and min luminance. Icc profiles will override this.
+  // TODO: Make this a user facing option.
+  target_frame.color.hdr.max_luma = PL_COLOR_SDR_WHITE;
+  target_frame.color.hdr.min_luma = 0.0f;
+
+  if (m_passthroughHDR)
+  {
+    target_frame.color = buf.frame.color;
+  }
+
+  pl_render_params& params = m_options->params;
+  if (m_renderAlpha < 255)
+  {
+    params.transparency = 1.0f - m_renderAlpha / 255.0f;
+    params.background = PL_CLEAR_SKIP;
+    params.blend_params = &pl_alpha_overlay;
+  }
+  else
+  {
+    params.transparency = 0.0f;
+    params.blend_params = nullptr;
+  }
+
+  const pl_frame* frames[2] = {};
+  uint64_t signatures[2] = {};
+  double timestamps[2] = {};
+  pl_frame_mix mix = {};
+  mix.frames = frames;
+  mix.signatures = signatures;
+  mix.timestamps = timestamps;
+  mix.vsync_duration = 1.0;
+
+  const bool hasSecondFrame = index2 >= 0 && index2 != index;
+  if (hasSecondFrame)
+  {
+    CPictureBuffer& prevBuf = m_buffers[index2];
+    if (!MapFrame(prevBuf, field, prevBuf.frame, prevBuf.dovi))
+      return false;
+
+    mix.num_frames = 2;
+    frames[0] = &prevBuf.frame;
+    signatures[0] = GetFrameSig(prevBuf, field);
+    timestamps[0] = -0.5;
+    frames[1] = &buf.frame;
+    signatures[1] = GetFrameSig(buf, field);
+    timestamps[1] = 0.5;
+  }
+  else
+  {
+    mix.num_frames = 1;
+    frames[0] = &buf.frame;
+    signatures[0] = GetFrameSig(buf, field);
+    timestamps[0] = 0.0;
+  }
+
+  if (!pl_render_image_mix(m_renderer, &mix, &target_frame, &params))
+  {
+    CLog::Log(LOGERROR, "PlaceboRendererGL: Failed to render frame");
+    return false;
+  }
+
+  SaveRenderParams();
   return true;
 }
 
 bool CPlaceboRendererGL::EnsureRenderTarget()
 {
-  const int targetWidth = m_viewRect.Width();
-  const int targetHeight = m_viewRect.Height();
+  GLint currentFbo = 0;
+  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &currentFbo);
 
-  if (m_targetFbo.IsValid() &&
+  GLint viewport[4] = {};
+  glGetIntegerv(GL_VIEWPORT, viewport);
+  const int targetWidth = viewport[2];
+  const int targetHeight = viewport[3];
+  if (targetWidth <= 0 || targetHeight <= 0)
+    return false;
+
+  if (m_targetTex &&
+      m_targetFboId == static_cast<unsigned int>(currentFbo) &&
       m_targetWidth == targetWidth &&
       m_targetHeight == targetHeight)
   {
@@ -2357,36 +2276,22 @@ bool CPlaceboRendererGL::EnsureRenderTarget()
   if (m_targetTex)
     pl_tex_destroy(m_gpu, &m_targetTex);
 
-  if (!m_targetFbo.Initialize())
-  {
-    CLog::Log(LOGERROR, "GL: Error initializing FBO");
-    return false;
-  }
-
-  GLenum internalFormat = GL_RGB10_A2;
-  if (!m_targetFbo.CreateAndBindToTexture(GL_TEXTURE_2D, targetWidth, targetHeight,
-                                        internalFormat, GL_UNSIGNED_BYTE, GL_NEAREST))
-  {
-    CLog::Log(LOGERROR, "GL: Error creating texture and binding to FBO");
-    return false;
-  }
-
   pl_opengl_wrap_params params = {};
-  params.framebuffer = m_targetFbo.FBO();
+  params.framebuffer = static_cast<unsigned int>(currentFbo);
   params.width = targetWidth;
   params.height = targetHeight;
-  params.iformat = internalFormat;
 
   m_targetTex = pl_opengl_wrap(m_gpu, &params);
   if (!m_targetTex)
   {
     CLog::Log(LOGERROR, "PlaceboRendererGL: Failed to wrap backbuffer");
+    m_targetFboId = 0;
     return false;
   }
 
+  m_targetFboId = static_cast<unsigned int>(currentFbo);
   m_targetWidth = targetWidth;
   m_targetHeight = targetHeight;
-  m_lastFrameInfo = {};
 
   return true;
 }
@@ -2481,65 +2386,79 @@ DEBUG_INFO_VIDEO CPlaceboRendererGL::GetDebugInfo(int idx)
   if (idx < 0 || idx >= m_NumYUVBuffers)
     return info;
 
+  const CPictureBuffer& buf = m_buffers[idx];
   const char* px = av_get_pix_fmt_name(m_format);
-  const char* mt = pl_color_system_name(m_frame.repr.sys);
-  const char* tr = pl_color_transfer_name(m_frame.color.transfer);
+  const char* mt = pl_color_system_name(buf.frame.repr.sys);
+  const char* tr = pl_color_transfer_name(buf.frame.color.transfer);
 
   const std::string pixel = px ? px : "unknown";
   const std::string matrix = mt ? mt : "unknown";
   const std::string transfer = tr ? tr : "unknown";
 
-  const int bits = m_frame.repr.bits.color_depth;
+  const int bits = buf.frame.repr.bits.color_depth;
   const int maxVal = 1 << std::min(bits, 16);
-  const int rangeMin = m_frame.repr.levels == PL_COLOR_LEVELS_FULL ? 0 : (maxVal * 16) / 256;
-  const int rangeMax = m_frame.repr.levels == PL_COLOR_LEVELS_FULL ? maxVal - 1 : (maxVal * 235) / 256;
+  const int rangeMin = buf.frame.repr.levels == PL_COLOR_LEVELS_FULL ? 0 : (maxVal * 16) / 256;
+  const int rangeMax = buf.frame.repr.levels == PL_COLOR_LEVELS_FULL ? maxVal - 1 : (maxVal * 235) / 256;
 
   info.videoSource = StringUtils::Format(
       "Source: {}x{}, fr: {:.3f}, pixel: {} {}-bit, range: {}-{}\n Matrix: {}\n Transfer: {}",
       m_sourceWidth, m_sourceHeight, m_fps, pixel, bits, rangeMin, rangeMax, matrix, transfer);
 
   info.metaPrim = "Primaries (meta): ";
-  if (pl_primaries_valid(&m_frame.color.hdr.prim))
+  if (pl_primaries_valid(&buf.frame.color.hdr.prim))
   {
     info.metaPrim += StringUtils::Format(
         "R({:.3f} {:.3f}), G({:.3f} {:.3f}), B({:.3f} {:.3f}), WP({:.3f} {:.3f})",
-        m_frame.color.hdr.prim.red.x, m_frame.color.hdr.prim.red.y,
-        m_frame.color.hdr.prim.green.x, m_frame.color.hdr.prim.green.y,
-        m_frame.color.hdr.prim.blue.x, m_frame.color.hdr.prim.blue.y,
-        m_frame.color.hdr.prim.white.x, m_frame.color.hdr.prim.white.y);
+        buf.frame.color.hdr.prim.red.x, buf.frame.color.hdr.prim.red.y,
+        buf.frame.color.hdr.prim.green.x, buf.frame.color.hdr.prim.green.y,
+        buf.frame.color.hdr.prim.blue.x, buf.frame.color.hdr.prim.blue.y,
+        buf.frame.color.hdr.prim.white.x, buf.frame.color.hdr.prim.white.y);
   }
   else
     info.metaPrim += "none";
 
   info.metaLight = "HDR light (meta): ";
-  if (pl_color_space_is_hdr(&m_frame.color))
+  if (pl_color_space_is_hdr(&buf.frame.color))
   {
     info.metaLight += StringUtils::Format(
-        "max ML: {:.0f}, min ML: {:.4f}", m_frame.color.hdr.max_luma,
-        m_frame.color.hdr.min_luma);
-    if (m_frame.color.hdr.max_cll)
+        "max ML: {:.0f}, min ML: {:.4f}", buf.frame.color.hdr.max_luma,
+        buf.frame.color.hdr.min_luma);
+    if (buf.frame.color.hdr.max_cll)
       info.metaLight += StringUtils::Format(", max CLL: {}, max FALL: {}",
-                                            m_frame.color.hdr.max_cll, m_frame.color.hdr.max_fall);
+                                            buf.frame.color.hdr.max_cll, buf.frame.color.hdr.max_fall);
   }
   else
     info.metaLight += "none";
 
-  info.shader = "Shader:";
-  if (m_shaderPassCount == 0)
-    info.shader += " none";
-  double totalShaderTime = 0.0;
-  for (int i = 0; i < m_shaderPassCount; ++i)
+  if (m_shaderInfoTimer.IsTimePast())
   {
-    const ShaderPassInfo& pass = m_shaderPasses[i];
-    info.shader += StringUtils::Format("\n\\h\\h\\h\\h{} | avg {:.3f}ms peak {:.3f}ms",
-                                        pass.description.empty() ? "?" : pass.description,
-                                        pass.avg / 1e6, pass.peak / 1e6);
-    totalShaderTime += pass.last / 1e6;
-  }
-  info.shader += StringUtils::Format("\n\\h\\hRender time: {:.3f}ms", totalShaderTime);
+    m_shaderInfoCache = "Shader:";
+    if (m_shaderFreshCount == 0 && m_shaderRedrawCount == 0)
+      m_shaderInfoCache += " none";
 
-  if (m_shaderCache)
-    info.shader += StringUtils::Format("\n\\h\\hcache: {} objects", pl_cache_objects(m_shaderCache));
+    for (int i = 0; i < m_shaderFreshCount; ++i)
+    {
+      const ShaderPassInfo& pass = m_shaderFreshPasses[i];
+      m_shaderInfoCache += StringUtils::Format("\n\\h\\h\\h\\h{} | avg {:.3f}ms peak {:.3f}ms",
+                                               pass.description.empty() ? "?" : pass.description,
+                                               pass.avg / 1e6, pass.peak / 1e6);
+    }
+
+    m_shaderInfoCache += StringUtils::Format("\n\\h\\hRedraw:");
+    for (int i = 0; i < m_shaderRedrawCount; ++i)
+    {
+      const ShaderPassInfo& pass = m_shaderRedrawPasses[i];
+      m_shaderInfoCache += StringUtils::Format("\n\\h\\h\\h\\h{} | avg {:.3f}ms peak {:.3f}ms",
+                                               pass.description.empty() ? "?" : pass.description,
+                                               pass.avg / 1e6, pass.peak / 1e6);
+    }
+
+    if (m_shaderCache)
+      m_shaderInfoCache += StringUtils::Format("\n\\h\\hcache: {} objects", pl_cache_objects(m_shaderCache));
+
+    m_shaderInfoTimer.Set(std::chrono::milliseconds(1000));
+  }
+  info.shader = m_shaderInfoCache;
 
   info.render = "Render:";
   if (m_options)

@@ -11,13 +11,12 @@
 #include "system_gl.h"
 
 #include "cores/VideoSettings.h"
-#include "FrameBufferObject.h"
 #include "RenderInfo.h"
 #include "BaseRenderer.h"
-#include "VideoShaders/VideoFilterShaderGL.h"
 #include "utils/Geometry.h"
 #include "cores/VideoPlayer/VideoRenderers/Placebo/IccManager.h"
 #include "cores/VideoPlayer/VideoRenderers/Placebo/LutManager.h"
+#include "threads/SystemClock.h"
 
 extern "C" {
 #include <libavutil/mastering_display_metadata.h>
@@ -125,15 +124,10 @@ protected:
     AVDynamicHDRPlus dynamicMetadata;
     std::vector<uint8_t> doviMetadata;
     bool isDoviFel = false;
-  };
 
-  struct FrameInfo
-  {
-    double pts;
-    unsigned int field;
-    pl_color_space csp;
-    pl_color_repr repr;
-    pl_rect2df crop;
+    uint64_t frameCounter = 0;
+    pl_frame frame = {};
+    pl_dovi_metadata dovi = {};
   };
 
   struct ShaderPassInfo
@@ -144,9 +138,8 @@ protected:
     uint64_t peak = 0;
   };
 
-  bool Render(unsigned int flags, int renderBuffer);
-  bool RenderPlacebo(int renderBuffer, int field);
-  void BlitTarget(CRect& dstRect);
+  bool Render(unsigned int flags, int renderBuffer, int renderBuffer2);
+  bool RenderPlacebo(int renderBuffer, int renderBuffer2, int field);
   void ClearBackBuffer();
   void ClearBackBufferQuad();
   void DrawBlackBars();
@@ -199,13 +192,13 @@ protected:
   bool InitPlacebo();
   void InitCache();
 
-  bool IsFrameEqual(const FrameInfo& a, const FrameInfo& b);
   bool RenderParamsChanged() const;
   void SaveRenderParams();
   void UpdateRenderParams();
 
-  bool MapFrame(CPictureBuffer& buf, unsigned int field);
+  bool MapFrame(CPictureBuffer& buf, unsigned int field, pl_frame& frame, pl_dovi_metadata& dovi);
   bool MapPlanes(pl_frame& frame, CPictureBuffer& buf);
+  uint64_t GetFrameSig(const CPictureBuffer& buf, unsigned int field);
 
   static void ShaderInfoCallback(void* priv, const pl_render_info* info);
 
@@ -216,9 +209,9 @@ protected:
   bool m_bValidated = false;
   GLenum m_textureTarget = GL_TEXTURE_2D;
   CRenderSystemGL *m_renderSystem = nullptr;
-  std::unique_ptr<Shaders::GL::DefaultFilterShader> m_videoFilterShader;
   int m_currentField = FIELD_FULL;
   int m_firstField =  FIELD_FULL;
+  uint64_t m_frameCounter = 0;
 
   // YUV decoder textures
   // field index 0 is full image, 1 is odd scanlines, 2 is even scanlines
@@ -238,13 +231,12 @@ protected:
   bool m_passthroughHDR = false;
   bool m_hdrFboActive{false};
 
-  // Source frame
-  FrameInfo m_lastFrameInfo = {};
-  pl_frame m_frame = {};
-  pl_dovi_metadata m_dovi = {};
-
-  std::array<ShaderPassInfo, MAX_SHADER_PASSES> m_shaderPasses = {};
-  int m_shaderPassCount = 0;
+  std::array<ShaderPassInfo, MAX_SHADER_PASSES> m_shaderFreshPasses = {};
+  std::array<ShaderPassInfo, MAX_SHADER_PASSES> m_shaderRedrawPasses = {};
+  int m_shaderFreshCount = 0;
+  int m_shaderRedrawCount = 0;
+  XbmcThreads::EndTime<> m_shaderInfoTimer;
+  std::string m_shaderInfoCache;
 
   // Placebo Objects
   pl_opengl m_opengl = NULL;
@@ -259,9 +251,9 @@ protected:
   std::string m_shaderCacheDir;
   std::string m_iccCacheDir;
 
-  // Offscreen render target holding the last rendered video frame
-  CFrameBufferObject m_targetFbo;
+  // Wrapped backbuffer target
   pl_tex m_targetTex = NULL;
+  unsigned int m_targetFboId = 0;
   int m_targetWidth = 0;
   int m_targetHeight = 0;
 
