@@ -168,6 +168,7 @@ protected:
 
   void UpdateLatencyTweak();
   void CheckEnableClockSync();
+  double GetRenderPts();
 
   CBaseRenderer *m_pRenderer = nullptr;
   //! Owns the video tap's private FBO; render-thread only, reset in UnInit

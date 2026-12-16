@@ -2214,6 +2214,9 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int index2, int field)
     params.blend_params = nullptr;
   }
 
+  const float displayFps = CServiceBroker::GetWinSystem()->GetGfxContext().GetFPS();
+  const double frameDuration = 1.0 / static_cast<double>(m_fps);
+
   const pl_frame* frames[2] = {};
   uint64_t signatures[2] = {};
   double timestamps[2] = {};
@@ -2221,7 +2224,7 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int index2, int field)
   mix.frames = frames;
   mix.signatures = signatures;
   mix.timestamps = timestamps;
-  mix.vsync_duration = 1.0;
+  mix.vsync_duration = static_cast<double>(m_fps) / static_cast<double>(displayFps);
 
   const bool hasSecondFrame = index2 >= 0 && index2 != index;
   if (hasSecondFrame)
@@ -2233,17 +2236,17 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int index2, int field)
     mix.num_frames = 2;
     frames[0] = &prevBuf.frame;
     signatures[0] = GetFrameSig(prevBuf, field);
-    timestamps[0] = -0.5;
+    timestamps[0] = ((prevBuf.pts - m_renderPts) / DVD_TIME_BASE) / frameDuration;
     frames[1] = &buf.frame;
     signatures[1] = GetFrameSig(buf, field);
-    timestamps[1] = 0.5;
+    timestamps[1] = ((buf.pts - m_renderPts) / DVD_TIME_BASE) / frameDuration;
   }
   else
   {
     mix.num_frames = 1;
     frames[0] = &buf.frame;
     signatures[0] = GetFrameSig(buf, field);
-    timestamps[0] = 0.0;
+    timestamps[0] = ((buf.pts - m_renderPts) / DVD_TIME_BASE) / frameDuration;
   }
 
   if (!pl_render_image_mix(m_renderer, &mix, &target_frame, &params))

@@ -117,6 +117,7 @@ public:
   virtual bool WantsDoublePass() { return false; }
 
   void SetFps(float fps) { m_fps = fps; }
+  void SetRenderPts(double pts) { m_renderPts = pts; }
   void SetViewMode(int viewMode);
 
   //! \brief Take VideoPicture::contentRect for the frame about to be drawn. Empty leaves the
@@ -172,6 +173,7 @@ protected:
   unsigned int m_sourceHeight = 480;
   float m_sourceFrameRatio = 1.0f;
   float m_fps = 0.0f;
+  double m_renderPts = 0.0;
 
   unsigned int m_renderOrientation = 0; // orientation of the video in degrees counter clockwise
   // for drawing the texture with glVertex4f (holds all 4 corner points of the destination rect
