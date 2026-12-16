@@ -2036,6 +2036,9 @@ void CPlaceboRendererGL::UpdateRenderParams()
   params.downscaler = scaler;
   params.antiringing_strength = 0.6f;
 
+  // Frame mixing
+  params.frame_mixer = &pl_filter_oversample;
+
   // Color adjustments
   pl_color_adjustment& colorAdjustment = opts->color_adjustment;
   colorAdjustment = pl_color_adjustment_neutral;
