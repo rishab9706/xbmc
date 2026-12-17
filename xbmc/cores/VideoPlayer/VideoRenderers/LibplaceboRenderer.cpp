@@ -4,6 +4,7 @@
 #include "RenderFactory.h"
 #include "ServiceBroker.h"
 #include "cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodec.h"
+#include "cores/VideoPlayer/Interface/TimingConstants.h"
 #include "cores/VideoPlayer/VideoRenderers/RenderFlags.h"
 #include "filesystem/Directory.h"
 #include "filesystem/File.h"
@@ -304,7 +305,7 @@ void CPlaceboRendererGL::ShaderInfoCallback(void* priv, const pl_render_info* in
   if (!info || !info->pass || !info->pass->shader)
     return;
 
-  if (info->index < 0)
+  if (info->index < 0 || info->index >= MAX_SHADER_PASSES)
     return;
 
   if (info->stage == PL_RENDER_STAGE_FRAME)
@@ -564,6 +565,7 @@ void CPlaceboRendererGL::ReleaseBuffer(int idx)
     buf.videoBuffer->Release();
     buf.videoBuffer = nullptr;
   }
+  buf.loaded = false;
 }
 
 void CPlaceboRendererGL::GetPlaneTextureSize(CYuvPlane& plane)
@@ -1030,27 +1032,14 @@ bool CPlaceboRendererGL::Render(unsigned int flags, int renderBuffer, int render
     m_firstField = FIELD_FULL;
   }
 
-  // call texture load function
   if (!UploadTexture(renderBuffer))
-  {
-    return false;
-  }
-
-  // The previous frame may never have been presented (e.g. skipped as
-  // late), in which case its textures were never uploaded.
-  int secondBuffer = renderBuffer2;
-  if (secondBuffer >= 0 && secondBuffer != renderBuffer &&
-      !UploadTexture(secondBuffer))
-  {
-    secondBuffer = -1;
-  }
-
-  if (!RenderPlacebo(renderBuffer, secondBuffer, m_currentField))
     return false;
 
-  if (secondBuffer >= 0 && secondBuffer != renderBuffer)
-    AfterRenderHook(secondBuffer);
-  AfterRenderHook(renderBuffer);
+  if (!RenderPlacebo(renderBuffer, renderBuffer2, m_currentField))
+    return false;
+
+  for (int i = 0; i < m_mixCount; i++)
+    AfterRenderHook(m_mixBufferIndices[i]);
   return true;
 }
 
@@ -2109,6 +2098,69 @@ uint64_t CPlaceboRendererGL::GetFrameSig(const CPictureBuffer& buf, unsigned int
   return sig;
 }
 
+bool CPlaceboRendererGL::BuildFrameMix(int index, int index2, int field, pl_frame_mix& mix)
+{
+  const double frameDuration =
+      (m_fps > 0.0f) ? (1.0 / static_cast<double>(m_fps)) : (1.0 / 60.0);
+  const float displayFps = CServiceBroker::GetWinSystem()->GetGfxContext().GetFPS();
+  const double vsyncDuration =
+      (m_fps > 0.0f && displayFps > 0.0f)
+          ? (static_cast<double>(m_fps) / static_cast<double>(displayFps))
+          : 1.0;
+
+  m_mixCount = 0;
+  for (int i = 0; i < m_NumYUVBuffers; i++)
+  {
+    CPictureBuffer& b = m_buffers[i];
+
+    // Kodi-owned buffers still referenced for render have a videoBuffer.
+    if (!b.videoBuffer)
+      continue;
+
+    // For interlaced present methods only the current/past pair is meaningful.
+    const unsigned int planeField = (i == index || i == index2) ? field : FIELD_FULL;
+    if (field != FIELD_FULL && i != index && i != index2)
+      continue;
+
+    // UploadTexture() is idempotent once loaded.
+    if (!UploadTexture(i))
+      continue;
+
+    // MapFrame() wraps the existing GL textures into b.frame; no buffer ownership is taken.
+    if (!MapFrame(b, planeField, b.frame, b.dovi))
+      continue;
+
+    MixEntry& e = m_mixEntries[m_mixCount];
+    e.frame = &b.frame;
+    e.sig = GetFrameSig(b, planeField);
+    e.ts = ((b.pts - m_renderPts) / static_cast<double>(DVD_TIME_BASE)) / frameDuration;
+    e.index = i;
+    m_mixCount++;
+  }
+
+  if (m_mixCount == 0)
+    return false;
+
+  std::sort(m_mixEntries.begin(), m_mixEntries.begin() + m_mixCount,
+            [](const MixEntry& a, const MixEntry& b) { return a.ts < b.ts; });
+
+  for (int i = 0; i < m_mixCount; i++)
+  {
+    m_mixFrames[i] = m_mixEntries[i].frame;
+    m_mixSignatures[i] = m_mixEntries[i].sig;
+    m_mixTimestamps[i] = m_mixEntries[i].ts;
+    m_mixBufferIndices[i] = m_mixEntries[i].index;
+  }
+
+  mix = {};
+  mix.num_frames = m_mixCount;
+  mix.frames = m_mixFrames.data();
+  mix.signatures = m_mixSignatures.data();
+  mix.timestamps = m_mixTimestamps.data();
+  mix.vsync_duration = vsyncDuration;
+  return true;
+}
+
 //********************************************************************************************************
 // Libplacebo rendering
 //********************************************************************************************************
@@ -2214,40 +2266,9 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int index2, int field)
     params.blend_params = nullptr;
   }
 
-  const float displayFps = CServiceBroker::GetWinSystem()->GetGfxContext().GetFPS();
-  const double frameDuration = 1.0 / static_cast<double>(m_fps);
-
-  const pl_frame* frames[2] = {};
-  uint64_t signatures[2] = {};
-  double timestamps[2] = {};
   pl_frame_mix mix = {};
-  mix.frames = frames;
-  mix.signatures = signatures;
-  mix.timestamps = timestamps;
-  mix.vsync_duration = static_cast<double>(m_fps) / static_cast<double>(displayFps);
-
-  const bool hasSecondFrame = index2 >= 0 && index2 != index;
-  if (hasSecondFrame)
-  {
-    CPictureBuffer& prevBuf = m_buffers[index2];
-    if (!MapFrame(prevBuf, field, prevBuf.frame, prevBuf.dovi))
-      return false;
-
-    mix.num_frames = 2;
-    frames[0] = &prevBuf.frame;
-    signatures[0] = GetFrameSig(prevBuf, field);
-    timestamps[0] = ((prevBuf.pts - m_renderPts) / DVD_TIME_BASE) / frameDuration;
-    frames[1] = &buf.frame;
-    signatures[1] = GetFrameSig(buf, field);
-    timestamps[1] = ((buf.pts - m_renderPts) / DVD_TIME_BASE) / frameDuration;
-  }
-  else
-  {
-    mix.num_frames = 1;
-    frames[0] = &buf.frame;
-    signatures[0] = GetFrameSig(buf, field);
-    timestamps[0] = ((buf.pts - m_renderPts) / DVD_TIME_BASE) / frameDuration;
-  }
+  if (!BuildFrameMix(index, index2, field, mix))
+    return false;
 
   if (!pl_render_image_mix(m_renderer, &mix, &target_frame, &params))
   {
@@ -2510,6 +2531,8 @@ DEBUG_INFO_VIDEO CPlaceboRendererGL::GetDebugInfo(int idx)
       ", target={}x{}, passthrough={}, tonemapactive={}",
       m_targetWidth, m_targetHeight,
       m_passthroughHDR ? "on" : "off", m_toneMap ? "on" : "off");
+
+  info.render += StringUtils::Format("Frames used: {}", m_mixCount);
 
   return info;
 }

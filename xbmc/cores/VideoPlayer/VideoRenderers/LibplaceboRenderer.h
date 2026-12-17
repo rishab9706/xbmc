@@ -138,6 +138,14 @@ protected:
     uint64_t peak = 0;
   };
 
+  struct MixEntry
+  {
+    const pl_frame* frame = nullptr;
+    uint64_t sig = 0;
+    double ts = 0.0;
+    int index = -1;
+  };
+
   bool Render(unsigned int flags, int renderBuffer, int renderBuffer2);
   bool RenderPlacebo(int renderBuffer, int renderBuffer2, int field);
   void ClearBackBuffer();
@@ -199,6 +207,7 @@ protected:
   bool MapFrame(CPictureBuffer& buf, unsigned int field, pl_frame& frame, pl_dovi_metadata& dovi);
   bool MapPlanes(pl_frame& frame, CPictureBuffer& buf);
   uint64_t GetFrameSig(const CPictureBuffer& buf, unsigned int field);
+  bool BuildFrameMix(int index, int index2, int field, pl_frame_mix& mix);
 
   static void ShaderInfoCallback(void* priv, const pl_render_info* info);
 
@@ -212,6 +221,13 @@ protected:
   int m_currentField = FIELD_FULL;
   int m_firstField =  FIELD_FULL;
   uint64_t m_frameCounter = 0;
+
+  std::array<MixEntry, NUM_BUFFERS> m_mixEntries = {};
+  std::array<const pl_frame*, NUM_BUFFERS> m_mixFrames = {};
+  std::array<uint64_t, NUM_BUFFERS> m_mixSignatures = {};
+  std::array<double, NUM_BUFFERS> m_mixTimestamps = {};
+  std::array<int, NUM_BUFFERS> m_mixBufferIndices = {};
+  int m_mixCount = 0;
 
   // YUV decoder textures
   // field index 0 is full image, 1 is odd scanlines, 2 is even scanlines
