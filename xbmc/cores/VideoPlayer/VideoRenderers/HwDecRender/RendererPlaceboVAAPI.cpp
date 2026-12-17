@@ -201,6 +201,7 @@ bool CRendererPlaceboVAAPI::CreateTexture(int index)
 void CRendererPlaceboVAAPI::DeleteTexture(int index)
 {
   ReleaseBuffer(index);
+  m_buffers[index].loaded = false;
 
   if (!m_isVAAPIBuffer)
   {
@@ -221,8 +222,12 @@ bool CRendererPlaceboVAAPI::UploadTexture(int index)
   CVaapiRenderPicture *pic = dynamic_cast<CVaapiRenderPicture*>(buf.videoBuffer);
 
   if (!pic || !pic->valid)
-  {
     return false;
+
+  if (buf.loaded)
+  {
+    CalculateTextureSourceRects(index, 3);
+    return true;
   }
 
   if (!m_isVAAPIBuffer)
@@ -290,16 +295,14 @@ bool CRendererPlaceboVAAPI::UploadTexture(int index)
   planes[2].internalFormat = planes[1].internalFormat;
 
   CalculateTextureSourceRects(index, 3);
+  buf.loaded = true;
   return true;
 }
 
 void CRendererPlaceboVAAPI::AfterRenderHook(int idx)
 {
   if (glIsSync(m_fences[idx]))
-  {
-    glDeleteSync(m_fences[idx]);
-    m_fences[idx] = {};
-  }
+    return;
   m_fences[idx] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
 }
 
