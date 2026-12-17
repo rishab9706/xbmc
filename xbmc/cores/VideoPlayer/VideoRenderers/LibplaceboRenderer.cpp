@@ -248,6 +248,9 @@ bool CPlaceboRendererGL::ValidateRenderTarget()
 {
   if (!m_bValidated)
   {
+    if (m_renderer)
+      pl_renderer_flush_cache(m_renderer);
+
     // function pointer for texture might change in
     // call to LoadShaders
     glFinish();
@@ -329,6 +332,60 @@ void CPlaceboRendererGL::ShaderInfoCallback(void* priv, const pl_render_info* in
     pass.peak = info->pass->peak;
     self->m_shaderRedrawCount = info->index + 1;
   }
+}
+
+bool CPlaceboRendererGL::MapFrameQueue(pl_gpu gpu,
+                                      pl_tex* tex,
+                                      const struct pl_source_frame* src,
+                                      struct pl_frame* frame)
+{
+  (void)gpu;
+  (void)tex;
+
+  auto* queueFrame = static_cast<QueueFrame*>(src->frame_data);
+  if (!queueFrame || !queueFrame->renderer)
+    return false;
+
+  CPlaceboRendererGL& renderer = *queueFrame->renderer;
+  if (queueFrame->index < 0 || queueFrame->index >= NUM_BUFFERS)
+    return false;
+
+  CPictureBuffer& buffer = renderer.m_buffers[queueFrame->index];
+  if (!buffer.videoBuffer || !renderer.UploadTexture(queueFrame->index) ||
+      !renderer.MapFrame(buffer, buffer.frame, buffer.dovi))
+  {
+    queueFrame->held.store(false);
+    return false;
+  }
+
+  *frame = buffer.frame;
+  frame->user_data = queueFrame;
+  return true;
+}
+
+void CPlaceboRendererGL::UnmapFrameQueue(pl_gpu, pl_frame*, const pl_source_frame* src)
+{
+  auto* queueFrame = static_cast<QueueFrame*>(src->frame_data);
+  if (queueFrame)
+    queueFrame->held.store(false);
+}
+
+void CPlaceboRendererGL::DiscardFrameQueue(const pl_source_frame* src)
+{
+  auto* queueFrame = static_cast<QueueFrame*>(src->frame_data);
+  if (queueFrame)
+    queueFrame->held.store(false);
+}
+
+void CPlaceboRendererGL::ResetFrameQueue()
+{
+  if (m_queue)
+    pl_queue_reset(m_queue);
+
+  if (m_renderer)
+    pl_renderer_flush_cache(m_renderer);
+  m_lastQueuePts = -1.0;
+  m_hasRenderedFrame = false;
 }
 
 void CPlaceboRendererGL::InitCache()
@@ -430,6 +487,16 @@ bool CPlaceboRendererGL::InitPlacebo()
     UpdateRenderParams();
   }
 
+  if (!m_queue)
+  {
+    m_queue = pl_queue_create(m_gpu);
+    if (!m_queue)
+    {
+      CLog::Log(LOGERROR, "PlaceboRendererGL::InitPlacebo: Failed creating frame queue");
+      return false;
+    }
+  }
+
   if (!m_shaderCache && !m_iccCache)
     InitCache();
 
@@ -456,8 +523,7 @@ bool CPlaceboRendererGL::Configure(const VideoPicture &picture, float fps, unsig
   if (!InitPlacebo())
     return false;
 
-  pl_renderer_flush_cache(m_renderer);
-  m_frameCounter = 0;
+  ResetFrameQueue();
 
   m_sourceWidth = picture.iWidth;
   m_sourceHeight = picture.iHeight;
@@ -542,7 +608,6 @@ void CPlaceboRendererGL::AddVideoPicture(const VideoPicture &picture, int index)
   buf.m_srcFullRange = picture.color_range == 1;
   buf.m_srcBits = picture.colorBits;
   buf.pts = picture.pts;
-  buf.frameCounter = ++m_frameCounter;
   buf.frame = {};
   buf.dovi = {};
 
@@ -555,6 +620,31 @@ void CPlaceboRendererGL::AddVideoPicture(const VideoPicture &picture, int index)
   buf.dynamicMetadata = picture.dynamicMetadata;
   buf.doviMetadata = picture.doviMetadata;
   buf.isDoviFel = picture.strDVELType == "FEL";
+  buf.firstField = PL_FIELD_NONE;
+  if (picture.iFlags & DVP_FLAG_INTERLACED)
+    buf.firstField = picture.iFlags & DVP_FLAG_TOP_FIELD_FIRST ? PL_FIELD_TOP : PL_FIELD_BOTTOM;
+
+  if (m_queue && picture.pts != DVD_NOPTS_VALUE && std::isfinite(picture.pts))
+  {
+    QueueFrame& queueFrame = m_queueFrames[index];
+    queueFrame.renderer = this;
+    queueFrame.index = index;
+    queueFrame.held.store(true);
+
+    const double frameDuration =
+        m_fps > 0.0f ? 1.0 / static_cast<double>(m_fps) : 1.0 / 60.0;
+    const pl_source_frame source = {
+        .pts = picture.pts / DVD_TIME_BASE,
+        .duration = frameDuration,
+        .first_field = m_options && m_options->params.deinterlace_params ? buf.firstField
+                                                                         : PL_FIELD_NONE,
+        .frame_data = &queueFrame,
+        .map = MapFrameQueue,
+        .unmap = UnmapFrameQueue,
+        .discard = DiscardFrameQueue,
+    };
+    pl_queue_push(m_queue, &source);
+  }
 }
 
 void CPlaceboRendererGL::ReleaseBuffer(int idx)
@@ -566,6 +656,11 @@ void CPlaceboRendererGL::ReleaseBuffer(int idx)
     buf.videoBuffer = nullptr;
   }
   buf.loaded = false;
+}
+
+bool CPlaceboRendererGL::NeedBuffer(int idx)
+{
+  return m_queueFrames[idx].held.load();
 }
 
 void CPlaceboRendererGL::GetPlaneTextureSize(CYuvPlane& plane)
@@ -702,7 +797,7 @@ void CPlaceboRendererGL::LoadPlane(CYuvPlane& plane, int type,
 
 bool CPlaceboRendererGL::Flush(bool saveBuffers)
 {
-  pl_renderer_flush_cache(m_renderer);
+  ResetFrameQueue();
   bool safe = saveBuffers && CanSaveBuffers();
   glFinish();
 
@@ -946,6 +1041,9 @@ void CPlaceboRendererGL::UnInit()
 
   glFinish();
 
+  if (m_queue)
+    pl_queue_destroy(&m_queue);
+
   // YUV textures
   for (int i = 0; i < NUM_BUFFERS; ++i)
   {
@@ -967,7 +1065,6 @@ void CPlaceboRendererGL::UnInit()
     pl_opengl_destroy(&m_opengl);
   if (m_log)
     pl_log_destroy(&m_log);
-
   m_iccManager.Close();
   m_lutManager.Close();
 
@@ -1003,44 +1100,9 @@ bool CPlaceboRendererGL::IsGuiLayer()
 
 bool CPlaceboRendererGL::Render(unsigned int flags, int renderBuffer, int renderBuffer2)
 {
-  // obtain current field, if interlaced
-  if( flags & RENDER_FLAG_TOP)
-  {
-    m_currentField = FIELD_TOP;
-    if (flags & RENDER_FLAG_FIELD0)
-      m_firstField = FIELD_TOP;
-    else if (flags & RENDER_FLAG_FIELD1)
-      m_firstField = FIELD_BOT;
-    else
-      m_firstField = m_currentField;
-  }
-
-  else if (flags & RENDER_FLAG_BOT)
-  {
-    m_currentField = FIELD_BOT;
-    if (flags & RENDER_FLAG_FIELD0)
-      m_firstField = FIELD_BOT;
-    else if (flags & RENDER_FLAG_FIELD1)
-      m_firstField = FIELD_TOP;
-    else
-      m_firstField = m_currentField;
-  }
-
-  else
-  {
-    m_currentField = FIELD_FULL;
-    m_firstField = FIELD_FULL;
-  }
-
-  if (!UploadTexture(renderBuffer))
-    return false;
-
-  if (!RenderPlacebo(renderBuffer, renderBuffer2, m_currentField))
-    return false;
-
-  for (int i = 0; i < m_mixCount; i++)
-    AfterRenderHook(m_mixBufferIndices[i]);
-  return true;
+  (void)flags;
+  (void)renderBuffer2;
+  return RenderPlacebo(renderBuffer);
 }
 
 bool CPlaceboRendererGL::UploadTexture(int index)
@@ -1842,7 +1904,6 @@ bool CPlaceboRendererGL::MapPlanes(pl_frame& frame, CPictureBuffer& buf)
 }
 
 bool CPlaceboRendererGL::MapFrame(CPictureBuffer& buf,
-                                  unsigned int field,
                                   pl_frame& frame,
                                   pl_dovi_metadata& dovi)
 {
@@ -1941,21 +2002,8 @@ bool CPlaceboRendererGL::MapFrame(CPictureBuffer& buf,
 
   frame.repr = repr;
   frame.color = csp;
-  if (field == FIELD_TOP)
-  {
-    frame.field = PL_FIELD_TOP;
-    frame.first_field = m_firstField == FIELD_TOP ? PL_FIELD_TOP : PL_FIELD_BOTTOM;
-  }
-  else if (field == FIELD_BOT)
-  {
-    frame.field = PL_FIELD_BOTTOM;
-    frame.first_field = m_firstField == FIELD_TOP ? PL_FIELD_TOP : PL_FIELD_BOTTOM;
-  }
-  else
-  {
-    frame.field = PL_FIELD_NONE;
-    frame.first_field = PL_FIELD_NONE;
-  }
+  frame.field = PL_FIELD_NONE;
+  frame.first_field = PL_FIELD_NONE;
 
   return true;
 }
@@ -2084,98 +2132,19 @@ void CPlaceboRendererGL::UpdateRenderParams()
   params.info_priv = static_cast<void *>(this);
 }
 
-uint64_t CPlaceboRendererGL::GetFrameSig(const CPictureBuffer& buf, unsigned int field)
-{
-  static constexpr uint64_t goldenRatio = UINT64_C(0x9e3779b97f4a7c15);
-  auto hashMerge = [](uint64_t& accum, uint64_t hash)
-  {
-    accum ^= hash + goldenRatio + (accum << 6) + (accum >> 2);
-  };
-
-  uint64_t sig = 0xe3022ac32ae7767b;
-  hashMerge(sig, buf.frameCounter);
-  hashMerge(sig, static_cast<uint64_t>(field));
-  return sig;
-}
-
-bool CPlaceboRendererGL::BuildFrameMix(int index, int index2, int field, pl_frame_mix& mix)
-{
-  const double frameDuration =
-      (m_fps > 0.0f) ? (1.0 / static_cast<double>(m_fps)) : (1.0 / 60.0);
-  const float displayFps = CServiceBroker::GetWinSystem()->GetGfxContext().GetFPS();
-  const double vsyncDuration =
-      (m_fps > 0.0f && displayFps > 0.0f)
-          ? (static_cast<double>(m_fps) / static_cast<double>(displayFps))
-          : 1.0;
-
-  m_mixCount = 0;
-  for (int i = 0; i < m_NumYUVBuffers; i++)
-  {
-    CPictureBuffer& b = m_buffers[i];
-
-    // Kodi-owned buffers still referenced for render have a videoBuffer.
-    if (!b.videoBuffer)
-      continue;
-
-    // For interlaced present methods only the current/past pair is meaningful.
-    const unsigned int planeField = (i == index || i == index2) ? field : FIELD_FULL;
-    if (field != FIELD_FULL && i != index && i != index2)
-      continue;
-
-    // UploadTexture() is idempotent once loaded.
-    if (!UploadTexture(i))
-      continue;
-
-    // MapFrame() wraps the existing GL textures into b.frame; no buffer ownership is taken.
-    if (!MapFrame(b, planeField, b.frame, b.dovi))
-      continue;
-
-    MixEntry& e = m_mixEntries[m_mixCount];
-    e.frame = &b.frame;
-    e.sig = GetFrameSig(b, planeField);
-    e.ts = ((b.pts - m_renderPts) / static_cast<double>(DVD_TIME_BASE)) / frameDuration;
-    e.index = i;
-    m_mixCount++;
-  }
-
-  if (m_mixCount == 0)
-    return false;
-
-  std::sort(m_mixEntries.begin(), m_mixEntries.begin() + m_mixCount,
-            [](const MixEntry& a, const MixEntry& b) { return a.ts < b.ts; });
-
-  for (int i = 0; i < m_mixCount; i++)
-  {
-    m_mixFrames[i] = m_mixEntries[i].frame;
-    m_mixSignatures[i] = m_mixEntries[i].sig;
-    m_mixTimestamps[i] = m_mixEntries[i].ts;
-    m_mixBufferIndices[i] = m_mixEntries[i].index;
-  }
-
-  mix = {};
-  mix.num_frames = m_mixCount;
-  mix.frames = m_mixFrames.data();
-  mix.signatures = m_mixSignatures.data();
-  mix.timestamps = m_mixTimestamps.data();
-  mix.vsync_duration = vsyncDuration;
-  return true;
-}
-
 //********************************************************************************************************
 // Libplacebo rendering
 //********************************************************************************************************
 
-bool CPlaceboRendererGL::RenderPlacebo(int index, int index2, int field)
+bool CPlaceboRendererGL::RenderPlacebo(int index)
 {
-  if (!m_renderer || !m_opengl || !m_gpu || !m_options)
+  if (!m_renderer || !m_opengl || !m_gpu || !m_options || !m_queue)
     return false;
 
   const int width = static_cast<int>(std::lround(m_destRect.Width()));
   const int height = static_cast<int>(std::lround(m_destRect.Height()));
   if (width <= 0 || height <= 0)
     return false;
-
-  CPictureBuffer& buf = m_buffers[index];
 
   CheckVideoParameters(index);
   m_iccManager.Update(m_log);
@@ -2188,9 +2157,6 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int index2, int field)
 
   if (RenderParamsChanged())
     UpdateRenderParams();
-
-  if (!MapFrame(buf, field, buf.frame, buf.dovi))
-    return false;
 
   pl_frame target_frame = {};
   target_frame.num_planes = 1;
@@ -2248,11 +2214,6 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int index2, int field)
   target_frame.color.hdr.max_luma = PL_COLOR_SDR_WHITE;
   target_frame.color.hdr.min_luma = 0.0f;
 
-  if (m_passthroughHDR)
-  {
-    target_frame.color = buf.frame.color;
-  }
-
   pl_render_params& params = m_options->params;
   if (m_renderAlpha < 255)
   {
@@ -2267,8 +2228,53 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int index2, int field)
   }
 
   pl_frame_mix mix = {};
-  if (!BuildFrameMix(index, index2, field, mix))
+  const double frameDuration =
+      m_fps > 0.0f ? 1.0 / static_cast<double>(m_fps) : 1.0 / 60.0;
+  const float displayFps = CServiceBroker::GetWinSystem()->GetGfxContext().GetFPS();
+  const float vsyncDuration = displayFps > 0.0f ? 1.0f / displayFps
+                                                : static_cast<float>(frameDuration);
+
+
+  double queuePts = m_renderPts / DVD_TIME_BASE;
+  if (queuePts < 0.0)
     return false;
+
+  // RenderManager removes display latency while paused, which can move its
+  // target PTS backwards. pl_queue requires nondecreasing target timestamps.
+  if (queuePts < m_lastQueuePts)
+    queuePts = m_lastQueuePts;
+  m_lastQueuePts = queuePts;
+
+  const pl_queue_params queueParams = {
+      .pts = queuePts,
+      .radius = static_cast<double>(pl_frame_mix_radius(&params)),
+      .vsync_duration = static_cast<double>(vsyncDuration),
+      .drift_compensation = 0.0,
+      .interpolation_threshold = 0.01,
+      .timeout = 0,
+      .get_frame = nullptr,
+      .priv = nullptr,
+  };
+  const enum pl_queue_status queueStatus = pl_queue_update(m_queue, &mix, &queueParams);
+  if (queueStatus == PL_QUEUE_ERR)
+  {
+    CLog::Log(LOGERROR, "PlaceboRendererGL: Failed to update frame queue");
+    ResetFrameQueue();
+    return false;
+  }
+
+  if (queueStatus == PL_QUEUE_MORE)
+    CLog::Log(LOGDEBUG, "PlaceboRendererGL: More frames needed");
+
+  if (mix.num_frames == 0)
+    return m_hasRenderedFrame;
+
+  if (m_passthroughHDR)
+  {
+    const pl_frame* nearest = pl_frame_mix_nearest(&mix);
+    if (nearest)
+      target_frame.color = nearest->color;
+  }
 
   if (!pl_render_image_mix(m_renderer, &mix, &target_frame, &params))
   {
@@ -2276,7 +2282,15 @@ bool CPlaceboRendererGL::RenderPlacebo(int index, int index2, int field)
     return false;
   }
 
+  for (int i = 0; i < mix.num_frames; ++i)
+  {
+    const auto* queueFrame = static_cast<const QueueFrame*>(mix.frames[i]->user_data);
+    if (queueFrame)
+      AfterRenderHook(queueFrame->index);
+  }
+
   SaveRenderParams();
+  m_hasRenderedFrame = true;
   return true;
 }
 
@@ -2532,7 +2546,8 @@ DEBUG_INFO_VIDEO CPlaceboRendererGL::GetDebugInfo(int idx)
       m_targetWidth, m_targetHeight,
       m_passthroughHDR ? "on" : "off", m_toneMap ? "on" : "off");
 
-  info.render += StringUtils::Format("Frames used: {}", m_mixCount);
+  info.render += StringUtils::Format("\nFrames queued: {}",
+                                     m_queue ? pl_queue_num_frames(m_queue) : 0);
 
   return info;
 }

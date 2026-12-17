@@ -26,9 +26,11 @@ extern "C" {
 #include <libplacebo/opengl.h>
 #include <libplacebo/options.h>
 #include <libplacebo/renderer.h>
+#include <libplacebo/utils/frame_queue.h>
 }
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -59,6 +61,7 @@ public:
   bool Flush(bool saveBuffers) override;
   void SetBufferSize(int numBuffers) override { m_NumYUVBuffers = numBuffers; }
   void ReleaseBuffer(int idx) override;
+  bool NeedBuffer(int idx) override;
   void RenderUpdate(int index, int index2, bool clear, unsigned int flags, unsigned int alpha) override;
   void Update() override;
   CRenderInfo GetRenderInfo() override;
@@ -124,8 +127,8 @@ protected:
     AVDynamicHDRPlus dynamicMetadata;
     std::vector<uint8_t> doviMetadata;
     bool isDoviFel = false;
+    pl_field firstField = PL_FIELD_NONE;
 
-    uint64_t frameCounter = 0;
     pl_frame frame = {};
     pl_dovi_metadata dovi = {};
   };
@@ -138,16 +141,15 @@ protected:
     uint64_t peak = 0;
   };
 
-  struct MixEntry
+  struct QueueFrame
   {
-    const pl_frame* frame = nullptr;
-    uint64_t sig = 0;
-    double ts = 0.0;
+    CPlaceboRendererGL* renderer = nullptr;
     int index = -1;
+    std::atomic_bool held{false};
   };
 
   bool Render(unsigned int flags, int renderBuffer, int renderBuffer2);
-  bool RenderPlacebo(int renderBuffer, int renderBuffer2, int field);
+  bool RenderPlacebo(int renderBuffer);
   void ClearBackBuffer();
   void ClearBackBufferQuad();
   void DrawBlackBars();
@@ -204,12 +206,15 @@ protected:
   void SaveRenderParams();
   void UpdateRenderParams();
 
-  bool MapFrame(CPictureBuffer& buf, unsigned int field, pl_frame& frame, pl_dovi_metadata& dovi);
+  bool MapFrame(CPictureBuffer& buf, pl_frame& frame, pl_dovi_metadata& dovi);
   bool MapPlanes(pl_frame& frame, CPictureBuffer& buf);
-  uint64_t GetFrameSig(const CPictureBuffer& buf, unsigned int field);
-  bool BuildFrameMix(int index, int index2, int field, pl_frame_mix& mix);
-
   static void ShaderInfoCallback(void* priv, const pl_render_info* info);
+  static bool MapFrameQueue(pl_gpu gpu, pl_tex* tex,
+                            const struct pl_source_frame* src, struct pl_frame* frame);
+  static void UnmapFrameQueue(pl_gpu gpu, struct pl_frame* frame,
+                              const struct pl_source_frame* src);
+  static void DiscardFrameQueue(const struct pl_source_frame* src);
+  void ResetFrameQueue();
 
   int m_iYUVRenderBuffer = 0;
   int m_NumYUVBuffers = 0;
@@ -218,16 +223,9 @@ protected:
   bool m_bValidated = false;
   GLenum m_textureTarget = GL_TEXTURE_2D;
   CRenderSystemGL *m_renderSystem = nullptr;
-  int m_currentField = FIELD_FULL;
-  int m_firstField =  FIELD_FULL;
-  uint64_t m_frameCounter = 0;
-
-  std::array<MixEntry, NUM_BUFFERS> m_mixEntries = {};
-  std::array<const pl_frame*, NUM_BUFFERS> m_mixFrames = {};
-  std::array<uint64_t, NUM_BUFFERS> m_mixSignatures = {};
-  std::array<double, NUM_BUFFERS> m_mixTimestamps = {};
-  std::array<int, NUM_BUFFERS> m_mixBufferIndices = {};
-  int m_mixCount = 0;
+  std::array<QueueFrame, NUM_BUFFERS> m_queueFrames = {};
+  double m_lastQueuePts = -1.0;
+  bool m_hasRenderedFrame = false;
 
   // YUV decoder textures
   // field index 0 is full image, 1 is odd scanlines, 2 is even scanlines
@@ -260,6 +258,7 @@ protected:
   pl_renderer m_renderer = NULL;
   pl_log m_log = NULL;
   pl_swapchain m_swapchain = NULL;
+  pl_queue m_queue = NULL;
 
   // Persistent shader and 3DLUT caches
   pl_cache m_shaderCache = NULL;

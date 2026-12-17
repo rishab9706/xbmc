@@ -334,7 +334,7 @@ bool CRendererPlaceboVAAPI::NeedBuffer(int idx)
     }
   }
 
-  return false;
+  return CPlaceboRendererGL::NeedBuffer(idx);
 }
 
 void CRendererPlaceboVAAPI::ReleaseBuffer(int idx)
