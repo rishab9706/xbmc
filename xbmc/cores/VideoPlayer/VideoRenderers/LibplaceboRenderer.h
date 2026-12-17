@@ -225,7 +225,6 @@ protected:
   CRenderSystemGL *m_renderSystem = nullptr;
   std::array<QueueFrame, NUM_BUFFERS> m_queueFrames = {};
   double m_lastQueuePts = -1.0;
-  bool m_hasRenderedFrame = false;
 
   // YUV decoder textures
   // field index 0 is full image, 1 is odd scanlines, 2 is even scanlines

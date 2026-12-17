@@ -1615,9 +1615,12 @@ void CVideoDatabase::UpdateTables(int iVersion)
 
     KODI::DATABASE::MIGRATION::StoreStreamLanguagesAsTagsV157(*this, *m_pDS, *m_pDS2);
   }
+
+  if (iVersion < 159)
+    m_pDS->exec("ALTER TABLE settings ADD COLUMN MotionInterpolation bool");
 }
 
 int CVideoDatabase::GetSchemaVersion() const
 {
-  return 158;
+  return 159;
 }

@@ -54,6 +54,7 @@
 
 #define SETTING_VIDEO_INTERLACEMETHOD     "video.interlacemethod"
 #define SETTING_VIDEO_SCALINGMETHOD       "video.scalingmethod"
+#define SETTING_VIDEO_MOTION_INTERPOLATION "video.motioninterpolation"
 
 #define SETTING_VIDEO_STEREOSCOPICMODE    "video.stereoscopicmode"
 #define SETTING_VIDEO_STEREOSCOPICINVERT  "video.stereoscopicinvert"
@@ -98,6 +99,13 @@ void CGUIDialogVideoSettings::OnSettingChanged(const std::shared_ptr<const CSett
   {
     CVideoSettings vs = appPlayer->GetVideoSettings();
     vs.m_InterlaceMethod = static_cast<EINTERLACEMETHOD>(std::static_pointer_cast<const CSettingInt>(setting)->GetValue());
+    appPlayer->SetVideoSettings(vs);
+  }
+  else if (settingId == SETTING_VIDEO_MOTION_INTERPOLATION)
+  {
+    CVideoSettings vs = appPlayer->GetVideoSettings();
+    vs.m_MotionInterpolation =
+        std::static_pointer_cast<const CSettingBool>(setting)->GetValue();
     appPlayer->SetVideoSettings(vs);
   }
   else if (settingId == SETTING_VIDEO_SCALINGMETHOD)
@@ -408,6 +416,10 @@ void CGUIDialogVideoSettings::InitializeSettings()
   }
 
   AddSpinner(groupVideo, SETTING_VIDEO_SCALINGMETHOD, 16300, SettingLevel::Basic, static_cast<int>(videoSettings.m_ScalingMethod), entries);
+
+  if (appPlayer->Supports(RENDERFEATURE_MOTION_INTERPOLATION))
+    AddToggle(groupVideo, SETTING_VIDEO_MOTION_INTERPOLATION, 40873, SettingLevel::Basic,
+              videoSettings.m_MotionInterpolation);
 
   AddVideoStreams(groupVideoStream, SETTING_VIDEO_STREAM);
 

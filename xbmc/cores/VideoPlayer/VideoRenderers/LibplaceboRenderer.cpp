@@ -385,7 +385,6 @@ void CPlaceboRendererGL::ResetFrameQueue()
   if (m_renderer)
     pl_renderer_flush_cache(m_renderer);
   m_lastQueuePts = -1.0;
-  m_hasRenderedFrame = false;
 }
 
 void CPlaceboRendererGL::InitCache()
@@ -2075,6 +2074,9 @@ void CPlaceboRendererGL::UpdateRenderParams()
 
   // Frame mixing
   params.frame_mixer = &pl_filter_oversample;
+  params.frame_interp_params = m_videoSettings.m_MotionInterpolation
+                                   ? &pl_frame_interp_fast_params
+                                   : nullptr;
 
   // Color adjustments
   pl_color_adjustment& colorAdjustment = opts->color_adjustment;
@@ -2234,6 +2236,9 @@ bool CPlaceboRendererGL::RenderPlacebo(int index)
   const float vsyncDuration = displayFps > 0.0f ? 1.0f / displayFps
                                                 : static_cast<float>(frameDuration);
 
+  // Do not let an empty queue advance the PTS clamp across a stream reset.
+  if (pl_queue_num_frames(m_queue) == 0)
+    return false;
 
   double queuePts = m_renderPts / DVD_TIME_BASE;
   if (queuePts < 0.0)
@@ -2267,7 +2272,7 @@ bool CPlaceboRendererGL::RenderPlacebo(int index)
     CLog::Log(LOGDEBUG, "PlaceboRendererGL: More frames needed");
 
   if (mix.num_frames == 0)
-    return m_hasRenderedFrame;
+    return false;
 
   if (m_passthroughHDR)
   {
@@ -2290,7 +2295,6 @@ bool CPlaceboRendererGL::RenderPlacebo(int index)
   }
 
   SaveRenderParams();
-  m_hasRenderedFrame = true;
   return true;
 }
 
@@ -2397,6 +2401,7 @@ bool CPlaceboRendererGL::Supports(ERENDERFEATURE feature) const
   case RENDERFEATURE_BRIGHTNESS:
   case RENDERFEATURE_PIXEL_RATIO:
   case RENDERFEATURE_ZOOM:
+  case RENDERFEATURE_MOTION_INTERPOLATION:
     return true;
   case RENDERFEATURE_GAMMA:
     return !m_streamIsHDR;

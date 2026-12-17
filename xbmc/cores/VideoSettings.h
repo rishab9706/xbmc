@@ -268,6 +268,7 @@ public:
   int m_VideoStream;
   ETONEMAPMETHOD m_ToneMapMethod;
   float m_ToneMapParam;
+  bool m_MotionInterpolation;
   int m_Orientation;
   int m_CenterMixLevel; // relative to metadata or default
 

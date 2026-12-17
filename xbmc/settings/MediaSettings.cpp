@@ -118,6 +118,8 @@ bool CMediaSettings::Load(const TiXmlNode *settings)
 
     if (!XMLUtils::GetFloat(pElement, "tonemapparam", m_defaultVideoSettings.m_ToneMapParam, 0.1f, 5.0f))
       m_defaultVideoSettings.m_ToneMapParam = 1.0f;
+    XMLUtils::GetBoolean(pElement, "motioninterpolation",
+                         m_defaultVideoSettings.m_MotionInterpolation);
   }
 
   m_defaultGameSettings.Reset();
@@ -238,6 +240,8 @@ bool CMediaSettings::Save(TiXmlNode *settings) const
   XMLUtils::SetInt(pNode, "centermixlevel", m_defaultVideoSettings.m_CenterMixLevel);
   XMLUtils::SetInt(pNode, "tonemapmethod", m_defaultVideoSettings.m_ToneMapMethod);
   XMLUtils::SetFloat(pNode, "tonemapparam", m_defaultVideoSettings.m_ToneMapParam);
+  XMLUtils::SetBoolean(pNode, "motioninterpolation",
+                       m_defaultVideoSettings.m_MotionInterpolation);
 
   // default audio settings for dsp addons
   TiXmlElement audioSettingsNode("defaultaudiosettings");

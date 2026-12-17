@@ -6699,6 +6699,7 @@ bool CVideoDatabase::GetVideoSettings(int idFile, CVideoSettings &settings)
       settings.m_ToneMapMethod =
           static_cast<ETONEMAPMETHOD>(m_pDS->fv("TonemapMethod").get_asInt());
       settings.m_ToneMapParam = m_pDS->fv("TonemapParam").get_asFloat();
+      settings.m_MotionInterpolation = m_pDS->fv("MotionInterpolation").get_asBool();
       settings.m_Orientation = m_pDS->fv("Orientation").get_asInt();
       settings.m_CenterMixLevel = m_pDS->fv("CenterMixLevel").get_asInt();
       settings.m_declaredAspect = m_pDS->fv("DeclaredAspect").get_asFloat();
@@ -6745,7 +6746,7 @@ void CVideoDatabase::SetVideoSettings(int idFile, const CVideoSettings &setting)
           "AudioStream=%i,SubtitleStream=%i,SubtitleDelay=%f,SubtitlesOn=%i,Brightness=%f,Contrast="
           "%f,Gamma=%f,"
           "VolumeAmplification=%f,AudioDelay=%f,Sharpness=%f,NoiseReduction=%f,NonLinStretch=%i,"
-          "PostProcess=%i,ScalingMethod=%i,",
+          "PostProcess=%i,ScalingMethod=%i,MotionInterpolation=%i,",
           setting.m_InterlaceMethod, setting.m_ViewMode,
           static_cast<double>(setting.m_CustomPixelRatio),
           static_cast<double>(setting.m_CustomVerticalShift), setting.m_AudioStream,
@@ -6755,7 +6756,7 @@ void CVideoDatabase::SetVideoSettings(int idFile, const CVideoSettings &setting)
           static_cast<double>(setting.m_VolumeAmplification),
           static_cast<double>(setting.m_AudioDelay), static_cast<double>(setting.m_Sharpness),
           static_cast<double>(setting.m_NoiseReduction), setting.m_CustomNonLinStretch,
-          setting.m_PostProcess, setting.m_ScalingMethod);
+          setting.m_PostProcess, setting.m_ScalingMethod, setting.m_MotionInterpolation);
       std::string strSQL2;
 
       strSQL2 = PrepareSQL(
@@ -6783,11 +6784,11 @@ void CVideoDatabase::SetVideoSettings(int idFile, const CVideoSettings &setting)
                "ResumeTime,"
                "Sharpness,NoiseReduction,NonLinStretch,PostProcess,ScalingMethod,StereoMode,"
                "StereoInvert,VideoStream,TonemapMethod,TonemapParam,Orientation,CenterMixLevel,"
-               "Hue,Saturation,DeclaredAspect,DeclaredOn,DetectedWhenDeclared) "
+               "Hue,Saturation,DeclaredAspect,DeclaredOn,DetectedWhenDeclared,MotionInterpolation) "
                "VALUES ";
       strSQL += PrepareSQL(
           "(%i,%i,%i,%f,%f,%i,%i,%f,%i,%f,%f,%f,%f,%f,%i,%f,%f,%i,%i,%i,%i,%i,%i,%i,%f,%i,%i,%f,"
-          "%f,%f,'%s',%f)",
+          "%f,%f,'%s',%f,%i)",
           idFile, setting.m_InterlaceMethod, setting.m_ViewMode,
           static_cast<double>(setting.m_CustomPixelRatio),
           static_cast<double>(setting.m_CustomVerticalShift), setting.m_AudioStream,
@@ -6802,7 +6803,8 @@ void CVideoDatabase::SetVideoSettings(int idFile, const CVideoSettings &setting)
           setting.m_ToneMapMethod, static_cast<double>(setting.m_ToneMapParam),
           setting.m_Orientation, setting.m_CenterMixLevel, static_cast<double>(setting.m_Hue),
           static_cast<double>(setting.m_Saturation), static_cast<double>(setting.m_declaredAspect),
-          setting.m_declaredOn.c_str(), static_cast<double>(setting.m_detectedWhenDeclared));
+          setting.m_declaredOn.c_str(), static_cast<double>(setting.m_detectedWhenDeclared),
+          setting.m_MotionInterpolation);
       m_pDS->exec(strSQL);
     }
   }

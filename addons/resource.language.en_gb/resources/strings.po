@@ -26750,3 +26750,9 @@ msgstr ""
 msgctxt "#40872"
 msgid "ST2094-10-V2"
 msgstr ""
+
+#. Label for the motion interpolation toggle in video settings
+#: xbmc/video/dialogs/GUIDialogVideoSettings.cpp
+msgctxt "#40873"
+msgid "Motion interpolation"
+msgstr ""
