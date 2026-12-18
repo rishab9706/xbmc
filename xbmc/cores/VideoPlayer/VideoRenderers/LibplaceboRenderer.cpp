@@ -211,6 +211,8 @@ CPlaceboRendererGL::CPlaceboRendererGL()
   m_iFlags = 0;
   m_format = AV_PIX_FMT_NONE;
   m_pboUsed = false;
+  for (auto& held : m_queueHeld)
+    held.store(0);
 
   std::tie(m_useDithering, m_ditherDepth) = CServiceBroker::GetWinSystem()->GetDitherSettings();
   if (m_ditherDepth == 0)
@@ -248,8 +250,7 @@ bool CPlaceboRendererGL::ValidateRenderTarget()
 {
   if (!m_bValidated)
   {
-    if (m_renderer)
-      pl_renderer_flush_cache(m_renderer);
+    ResetFrameQueue();
 
     // function pointer for texture might change in
     // call to LoadShaders
@@ -354,7 +355,8 @@ bool CPlaceboRendererGL::MapFrameQueue(pl_gpu gpu,
   if (!buffer.videoBuffer || !renderer.UploadTexture(queueFrame->index) ||
       !renderer.MapFrame(buffer, buffer.frame, buffer.dovi))
   {
-    queueFrame->held.store(false);
+    ReleaseQueueFrame(queueFrame);
+    queueFrame->done.store(true);
     return false;
   }
 
@@ -367,20 +369,44 @@ void CPlaceboRendererGL::UnmapFrameQueue(pl_gpu, pl_frame*, const pl_source_fram
 {
   auto* queueFrame = static_cast<QueueFrame*>(src->frame_data);
   if (queueFrame)
-    queueFrame->held.store(false);
+  {
+    ReleaseQueueFrame(queueFrame);
+    queueFrame->done.store(true);
+  }
 }
 
 void CPlaceboRendererGL::DiscardFrameQueue(const pl_source_frame* src)
 {
   auto* queueFrame = static_cast<QueueFrame*>(src->frame_data);
   if (queueFrame)
-    queueFrame->held.store(false);
+  {
+    ReleaseQueueFrame(queueFrame);
+    queueFrame->done.store(true);
+  }
+}
+
+void CPlaceboRendererGL::ReleaseQueueFrame(QueueFrame* queueFrame)
+{
+  if (!queueFrame || !queueFrame->held.exchange(false))
+    return;
+
+  if (queueFrame->renderer && queueFrame->index >= 0 && queueFrame->index < NUM_BUFFERS)
+    queueFrame->renderer->m_queueHeld[queueFrame->index].fetch_sub(1);
+}
+
+void CPlaceboRendererGL::ReclaimQueueFrames()
+{
+  std::lock_guard lock(m_queueFramesMutex);
+  std::erase_if(m_queueFrames,
+                [](const std::unique_ptr<QueueFrame>& frame) { return frame->done.load(); });
 }
 
 void CPlaceboRendererGL::ResetFrameQueue()
 {
   if (m_queue)
     pl_queue_reset(m_queue);
+
+  ReclaimQueueFrames();
 
   if (m_renderer)
     pl_renderer_flush_cache(m_renderer);
@@ -625,19 +651,24 @@ void CPlaceboRendererGL::AddVideoPicture(const VideoPicture &picture, int index)
 
   if (m_queue && picture.pts != DVD_NOPTS_VALUE && std::isfinite(picture.pts))
   {
-    QueueFrame& queueFrame = m_queueFrames[index];
-    queueFrame.renderer = this;
-    queueFrame.index = index;
-    queueFrame.held.store(true);
+    auto queueFrame = std::make_unique<QueueFrame>();
+    queueFrame->renderer = this;
+    queueFrame->index = index;
+    queueFrame->held.store(true);
+    m_queueHeld[index].fetch_add(1);
+    QueueFrame* framePtr = queueFrame.get();
+    {
+      std::lock_guard lock(m_queueFramesMutex);
+      m_queueFrames.push_back(std::move(queueFrame));
+    }
 
     const double frameDuration =
         m_fps > 0.0f ? 1.0 / static_cast<double>(m_fps) : 1.0 / 60.0;
     const pl_source_frame source = {
         .pts = picture.pts / DVD_TIME_BASE,
         .duration = frameDuration,
-        .first_field = m_options && m_options->params.deinterlace_params ? buf.firstField
-                                                                         : PL_FIELD_NONE,
-        .frame_data = &queueFrame,
+        .first_field = m_deinterlaceEnabled ? buf.firstField : PL_FIELD_NONE,
+        .frame_data = framePtr,
         .map = MapFrameQueue,
         .unmap = UnmapFrameQueue,
         .discard = DiscardFrameQueue,
@@ -659,7 +690,9 @@ void CPlaceboRendererGL::ReleaseBuffer(int idx)
 
 bool CPlaceboRendererGL::NeedBuffer(int idx)
 {
-  return m_queueFrames[idx].held.load();
+  if (idx < 0 || idx >= NUM_BUFFERS)
+    return false;
+  return m_queueHeld[idx].load() > 0;
 }
 
 void CPlaceboRendererGL::GetPlaneTextureSize(CYuvPlane& plane)
@@ -1042,6 +1075,7 @@ void CPlaceboRendererGL::UnInit()
 
   if (m_queue)
     pl_queue_destroy(&m_queue);
+  ReclaimQueueFrames();
 
   // YUV textures
   for (int i = 0; i < NUM_BUFFERS; ++i)
@@ -2022,9 +2056,13 @@ void CPlaceboRendererGL::UpdateRenderParams()
   {
     opts->deinterlace_params.algo = PL_DEINTERLACE_BOB;
     params.deinterlace_params = &opts->deinterlace_params;
+    m_deinterlaceEnabled = true;
   }
   else
+  {
     params.deinterlace_params = nullptr;
+    m_deinterlaceEnabled = false;
+  }
 
   // Dithering
   if (m_useDithering)
@@ -2267,6 +2305,8 @@ bool CPlaceboRendererGL::RenderPlacebo(int index)
     ResetFrameQueue();
     return false;
   }
+
+  ReclaimQueueFrames();
 
   if (queueStatus == PL_QUEUE_MORE)
     CLog::Log(LOGDEBUG, "PlaceboRendererGL: More frames needed");

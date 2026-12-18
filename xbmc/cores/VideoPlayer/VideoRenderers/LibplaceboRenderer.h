@@ -33,6 +33,7 @@ extern "C" {
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -146,6 +147,7 @@ protected:
     CPlaceboRendererGL* renderer = nullptr;
     int index = -1;
     std::atomic_bool held{false};
+    std::atomic_bool done{false};
   };
 
   bool Render(unsigned int flags, int renderBuffer, int renderBuffer2);
@@ -214,6 +216,8 @@ protected:
   static void UnmapFrameQueue(pl_gpu gpu, struct pl_frame* frame,
                               const struct pl_source_frame* src);
   static void DiscardFrameQueue(const struct pl_source_frame* src);
+  static void ReleaseQueueFrame(QueueFrame* queueFrame);
+  void ReclaimQueueFrames();
   void ResetFrameQueue();
 
   int m_iYUVRenderBuffer = 0;
@@ -223,7 +227,10 @@ protected:
   bool m_bValidated = false;
   GLenum m_textureTarget = GL_TEXTURE_2D;
   CRenderSystemGL *m_renderSystem = nullptr;
-  std::array<QueueFrame, NUM_BUFFERS> m_queueFrames = {};
+  std::array<std::atomic_int, NUM_BUFFERS> m_queueHeld = {};
+  std::mutex m_queueFramesMutex;
+  std::vector<std::unique_ptr<QueueFrame>> m_queueFrames;
+  std::atomic_bool m_deinterlaceEnabled{false};
   double m_lastQueuePts = -1.0;
 
   // YUV decoder textures
