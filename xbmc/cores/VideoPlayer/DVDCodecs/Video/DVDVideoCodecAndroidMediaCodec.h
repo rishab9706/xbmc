@@ -32,12 +32,13 @@
 #include <androidjni/Surface.h>
 
 class CJNISurface;
+struct AVBSFContext;
+struct AVPacket;
 class CJNISurfaceTexture;
 class CJNIMediaCodec;
 class CJNIMediaCodecCodecException;
 class CJNIMediaCrypto;
 class CJNIMediaFormat;
-class CJNIMediaCodecBufferInfo;
 class CDVDMediaCodecOnFrameAvailable;
 class CJNIByteBuffer;
 class CBitstreamConverter;
@@ -138,6 +139,8 @@ protected:
   void Dispose();
   void SignalEndOfStream();
   void InjectExtraData(CJNIMediaFormat& mediaformat);
+  void OpenHlgFilter();
+  void FilterHlg(uint8_t*& data, size_t& size);
   std::vector<uint8_t> GetHDRStaticMetadata();
   bool ConfigureMediaCodec(void);
   int GetOutputPicture(void);
@@ -175,6 +178,8 @@ protected:
   static std::atomic<bool> m_InstanceGuard;
 
   std::unique_ptr<CBitstreamConverter> m_bitstream;
+  AVBSFContext* m_hlgFilter = nullptr;
+  AVPacket* m_hlgPacket = nullptr;
   VideoPicture m_videobuffer;
 
   bool m_render_surface;
@@ -188,10 +193,8 @@ public:
   void surfaceDestroyed(CJNISurfaceHolder holder) override;
 
   // async mode
-  void onInputBufferAvailable(CJNIMediaCodec codec, int index) override;
-  void onOutputBufferAvailable(CJNIMediaCodec codec,
-                               int index,
-                               CJNIMediaCodecBufferInfo info) override;
+  void onInputBufferAvailable(int index) override;
+  void onOutputBufferAvailable(int index, int64_t presentationTimeUs, int flags) override;
   void onOutputFormatChanged(CJNIMediaCodec codec, CJNIMediaFormat format) override;
   void onError(CJNIMediaCodec codec, CJNIMediaCodecCodecException e) override;
   void onStartError() override;

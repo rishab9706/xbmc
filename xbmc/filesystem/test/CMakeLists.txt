@@ -15,6 +15,7 @@ set(SOURCES TestAddonsPaths.cpp
             TestSourcesDirectory.cpp
             TestVideoDatabaseFile.cpp
             TestCurlHttpClient.cpp
+            TestCurlFile.cpp
             TestZipFile.cpp
             TestZipManager.cpp)
 
@@ -33,6 +34,10 @@ endif()
 if(TARGET ${APP_NAME_LC}::Udfread)
   list(APPEND SOURCES TestUDFBlockInput.cpp
                       TestUDFContext.cpp)
+
+  if(TARGET ${APP_NAME_LC}::Bluray)
+    list(APPEND SOURCES TestBlurayDirectoryUDF.cpp)
+  endif()
 endif()
 
 if(TARGET ${APP_NAME_LC}::MicroHttpd)
