@@ -1241,6 +1241,9 @@ void CRenderManager::DiscardBuffer()
     m_queued.pop_front();
   }
 
+  if (m_pRenderer)
+    m_pRenderer->ResetFrameQueue();
+
   if(m_presentstep == PRESENT_READY)
     m_presentstep = PRESENT_IDLE;
   m_presentevent.notifyAll();

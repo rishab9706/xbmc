@@ -60,6 +60,7 @@ public:
   void AddVideoPicture(const VideoPicture &picture, int index) override;
   void UnInit() override;
   bool Flush(bool saveBuffers) override;
+  void ResetFrameQueue() override;
   void SetBufferSize(int numBuffers) override { m_NumYUVBuffers = numBuffers; }
   void ReleaseBuffer(int idx) override;
   bool NeedBuffer(int idx) override;
@@ -218,7 +219,7 @@ protected:
   static void DiscardFrameQueue(const struct pl_source_frame* src);
   static void ReleaseQueueFrame(QueueFrame* queueFrame);
   void ReclaimQueueFrames();
-  void ResetFrameQueue();
+  void ResetFrameQueueLocked();
 
   int m_iYUVRenderBuffer = 0;
   int m_NumYUVBuffers = 0;
@@ -230,8 +231,12 @@ protected:
   std::array<std::atomic_int, NUM_BUFFERS> m_queueHeld = {};
   std::mutex m_queueFramesMutex;
   std::vector<std::unique_ptr<QueueFrame>> m_queueFrames;
+  std::mutex m_queueMutex;
+  bool m_flushRendererCache = false;
+  bool m_queueHasPtsBase = false;
+  double m_queuePtsBase = 0.0;
   std::atomic_bool m_deinterlaceEnabled{false};
-  double m_lastQueuePts = -1.0;
+  double m_lastQueuePts = 0.0;
 
   // YUV decoder textures
   // field index 0 is full image, 1 is odd scanlines, 2 is even scanlines

@@ -403,14 +403,24 @@ void CPlaceboRendererGL::ReclaimQueueFrames()
 
 void CPlaceboRendererGL::ResetFrameQueue()
 {
+  std::lock_guard lock(m_queueMutex);
+  ResetFrameQueueLocked();
+}
+
+void CPlaceboRendererGL::ResetFrameQueueLocked()
+{
   if (m_queue)
     pl_queue_reset(m_queue);
 
   ReclaimQueueFrames();
+  for (auto& held : m_queueHeld)
+    held.store(0);
 
-  if (m_renderer)
-    pl_renderer_flush_cache(m_renderer);
-  m_lastQueuePts = -1.0;
+  // DiscardBuffer resets from the player thread, so flush GPU cache state on the render thread.
+  m_flushRendererCache = true;
+  m_lastQueuePts = 0.0;
+  m_queueHasPtsBase = false;
+  m_queuePtsBase = 0.0;
 }
 
 void CPlaceboRendererGL::InitCache()
@@ -651,6 +661,13 @@ void CPlaceboRendererGL::AddVideoPicture(const VideoPicture &picture, int index)
 
   if (m_queue && picture.pts != DVD_NOPTS_VALUE && std::isfinite(picture.pts))
   {
+    std::lock_guard lock(m_queueMutex);
+    if (!m_queueHasPtsBase)
+    {
+      m_queuePtsBase = picture.pts / DVD_TIME_BASE;
+      m_queueHasPtsBase = true;
+    }
+
     auto queueFrame = std::make_unique<QueueFrame>();
     queueFrame->renderer = this;
     queueFrame->index = index;
@@ -665,7 +682,7 @@ void CPlaceboRendererGL::AddVideoPicture(const VideoPicture &picture, int index)
     const double frameDuration =
         m_fps > 0.0f ? 1.0 / static_cast<double>(m_fps) : 1.0 / 60.0;
     const pl_source_frame source = {
-        .pts = picture.pts / DVD_TIME_BASE,
+        .pts = picture.pts / DVD_TIME_BASE - m_queuePtsBase,
         .duration = frameDuration,
         .first_field = m_deinterlaceEnabled ? buf.firstField : PL_FIELD_NONE,
         .frame_data = framePtr,
@@ -2274,13 +2291,23 @@ bool CPlaceboRendererGL::RenderPlacebo(int index)
   const float vsyncDuration = displayFps > 0.0f ? 1.0f / displayFps
                                                 : static_cast<float>(frameDuration);
 
+  std::unique_lock queueLock(m_queueMutex);
+
   // Do not let an empty queue advance the PTS clamp across a stream reset.
-  if (pl_queue_num_frames(m_queue) == 0)
+  if (pl_queue_num_frames(m_queue) == 0 || !m_queueHasPtsBase)
     return false;
 
-  double queuePts = m_renderPts / DVD_TIME_BASE;
-  if (queuePts < 0.0)
+  if (m_flushRendererCache)
+  {
+    pl_renderer_flush_cache(m_renderer);
+    m_flushRendererCache = false;
+  }
+
+  double queuePts = m_renderPts / DVD_TIME_BASE - m_queuePtsBase;
+  if (!std::isfinite(queuePts))
     return false;
+  if (queuePts < 0.0)
+    queuePts = 0.0;
 
   // RenderManager removes display latency while paused, which can move its
   // target PTS backwards. pl_queue requires nondecreasing target timestamps.
@@ -2302,7 +2329,7 @@ bool CPlaceboRendererGL::RenderPlacebo(int index)
   if (queueStatus == PL_QUEUE_ERR)
   {
     CLog::Log(LOGERROR, "PlaceboRendererGL: Failed to update frame queue");
-    ResetFrameQueue();
+    ResetFrameQueueLocked();
     return false;
   }
 
