@@ -211,8 +211,11 @@ CPlaceboRendererGL::CPlaceboRendererGL()
   m_iFlags = 0;
   m_format = AV_PIX_FMT_NONE;
   m_pboUsed = false;
-  for (auto& held : m_queueHeld)
-    held.store(0);
+  for (int i = 0; i < NUM_BUFFERS; i++)
+  {
+    m_buffers[i].index = i;
+    m_buffers[i].renderer = this;
+  }
 
   std::tie(m_useDithering, m_ditherDepth) = CServiceBroker::GetWinSystem()->GetDitherSettings();
   if (m_ditherDepth == 0)
@@ -343,62 +346,48 @@ bool CPlaceboRendererGL::MapFrameQueue(pl_gpu gpu,
   (void)gpu;
   (void)tex;
 
-  auto* queueFrame = static_cast<QueueFrame*>(src->frame_data);
-  if (!queueFrame || !queueFrame->renderer)
+  auto* buf = static_cast<CPictureBuffer*>(src->frame_data);
+  auto* renderer = static_cast<CPlaceboRendererGL*>(buf->renderer);
+  if (!renderer)
     return false;
 
-  CPlaceboRendererGL& renderer = *queueFrame->renderer;
-  if (queueFrame->index < 0 || queueFrame->index >= NUM_BUFFERS)
+  if (buf->index < 0 || buf->index >= NUM_BUFFERS)
     return false;
 
-  CPictureBuffer& buffer = renderer.m_buffers[queueFrame->index];
-  if (!buffer.videoBuffer || !renderer.UploadTexture(queueFrame->index) ||
-      !renderer.MapFrame(buffer, buffer.frame, buffer.dovi))
+  if (!buf->videoBuffer || !renderer->UploadTexture(buf->index) ||
+      !renderer->MapFrame(*buf, buf->frame, buf->dovi))
   {
-    ReleaseQueueFrame(queueFrame);
-    queueFrame->done.store(true);
+    ReleaseQueueFrame(buf);
     return false;
   }
 
-  *frame = buffer.frame;
-  frame->user_data = queueFrame;
+  *frame = buf->frame;
+  frame->user_data = buf;
   return true;
 }
 
 void CPlaceboRendererGL::UnmapFrameQueue(pl_gpu, pl_frame*, const pl_source_frame* src)
 {
-  auto* queueFrame = static_cast<QueueFrame*>(src->frame_data);
-  if (queueFrame)
+  auto* buf = static_cast<CPictureBuffer*>(src->frame_data);
+  if (buf)
   {
-    ReleaseQueueFrame(queueFrame);
-    queueFrame->done.store(true);
+    ReleaseQueueFrame(buf);
   }
 }
 
 void CPlaceboRendererGL::DiscardFrameQueue(const pl_source_frame* src)
 {
-  auto* queueFrame = static_cast<QueueFrame*>(src->frame_data);
-  if (queueFrame)
+  auto* buf = static_cast<CPictureBuffer*>(src->frame_data);
+  if (buf)
   {
-    ReleaseQueueFrame(queueFrame);
-    queueFrame->done.store(true);
+    ReleaseQueueFrame(buf);
   }
 }
 
-void CPlaceboRendererGL::ReleaseQueueFrame(QueueFrame* queueFrame)
+void CPlaceboRendererGL::ReleaseQueueFrame(CPictureBuffer* buf)
 {
-  if (!queueFrame || !queueFrame->held.exchange(false))
-    return;
-
-  if (queueFrame->renderer && queueFrame->index >= 0 && queueFrame->index < NUM_BUFFERS)
-    queueFrame->renderer->m_queueHeld[queueFrame->index].fetch_sub(1);
-}
-
-void CPlaceboRendererGL::ReclaimQueueFrames()
-{
-  std::lock_guard lock(m_queueFramesMutex);
-  std::erase_if(m_queueFrames,
-                [](const std::unique_ptr<QueueFrame>& frame) { return frame->done.load(); });
+  if (buf)
+    buf->queueHeld.store(false);
 }
 
 void CPlaceboRendererGL::ResetFrameQueue()
@@ -411,10 +400,6 @@ void CPlaceboRendererGL::ResetFrameQueueLocked()
 {
   if (m_queue)
     pl_queue_reset(m_queue);
-
-  ReclaimQueueFrames();
-  for (auto& held : m_queueHeld)
-    held.store(0);
 
   // DiscardBuffer resets from the player thread, so flush GPU cache state on the render thread.
   m_flushRendererCache = true;
@@ -668,16 +653,7 @@ void CPlaceboRendererGL::AddVideoPicture(const VideoPicture &picture, int index)
       m_queueHasPtsBase = true;
     }
 
-    auto queueFrame = std::make_unique<QueueFrame>();
-    queueFrame->renderer = this;
-    queueFrame->index = index;
-    queueFrame->held.store(true);
-    m_queueHeld[index].fetch_add(1);
-    QueueFrame* framePtr = queueFrame.get();
-    {
-      std::lock_guard lock(m_queueFramesMutex);
-      m_queueFrames.push_back(std::move(queueFrame));
-    }
+    buf.queueHeld.store(true);
 
     const double frameDuration =
         m_fps > 0.0f ? 1.0 / static_cast<double>(m_fps) : 1.0 / 60.0;
@@ -685,7 +661,7 @@ void CPlaceboRendererGL::AddVideoPicture(const VideoPicture &picture, int index)
         .pts = picture.pts / DVD_TIME_BASE - m_queuePtsBase,
         .duration = frameDuration,
         .first_field = m_deinterlaceEnabled ? buf.firstField : PL_FIELD_NONE,
-        .frame_data = framePtr,
+        .frame_data = &buf,
         .map = MapFrameQueue,
         .unmap = UnmapFrameQueue,
         .discard = DiscardFrameQueue,
@@ -709,7 +685,7 @@ bool CPlaceboRendererGL::NeedBuffer(int idx)
 {
   if (idx < 0 || idx >= NUM_BUFFERS)
     return false;
-  return m_queueHeld[idx].load() > 0;
+  return m_buffers[idx].queueHeld.load() > 0;
 }
 
 void CPlaceboRendererGL::GetPlaneTextureSize(CYuvPlane& plane)
@@ -1092,7 +1068,6 @@ void CPlaceboRendererGL::UnInit()
 
   if (m_queue)
     pl_queue_destroy(&m_queue);
-  ReclaimQueueFrames();
 
   // YUV textures
   for (int i = 0; i < NUM_BUFFERS; ++i)
@@ -2291,8 +2266,6 @@ bool CPlaceboRendererGL::RenderPlacebo(int index)
   const float vsyncDuration = displayFps > 0.0f ? 1.0f / displayFps
                                                 : static_cast<float>(frameDuration);
 
-  std::unique_lock queueLock(m_queueMutex);
-
   // Do not let an empty queue advance the PTS clamp across a stream reset.
   if (pl_queue_num_frames(m_queue) == 0 || !m_queueHasPtsBase)
     return false;
@@ -2333,10 +2306,12 @@ bool CPlaceboRendererGL::RenderPlacebo(int index)
     return false;
   }
 
-  ReclaimQueueFrames();
-
-  if (queueStatus == PL_QUEUE_MORE)
+  if (queueStatus == PL_QUEUE_MORE && !m_queuePrimed)
+  {
     CLog::Log(LOGDEBUG, "PlaceboRendererGL: More frames needed");
+    return false;
+  }
+  m_queuePrimed = true;
 
   if (mix.num_frames == 0)
     return false;
@@ -2356,9 +2331,9 @@ bool CPlaceboRendererGL::RenderPlacebo(int index)
 
   for (int i = 0; i < mix.num_frames; ++i)
   {
-    const auto* queueFrame = static_cast<const QueueFrame*>(mix.frames[i]->user_data);
-    if (queueFrame)
-      AfterRenderHook(queueFrame->index);
+    const auto* buf = static_cast<const CPictureBuffer*>(mix.frames[i]->user_data);
+    if (buf)
+      AfterRenderHook(buf->index);
   }
 
   SaveRenderParams();

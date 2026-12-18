@@ -133,6 +133,10 @@ protected:
 
     pl_frame frame = {};
     pl_dovi_metadata dovi = {};
+
+    std::atomic_bool queueHeld{false};
+    int index = -1;
+    CPlaceboRendererGL* renderer = nullptr; // Callback to renderer
   };
 
   struct ShaderPassInfo
@@ -141,14 +145,6 @@ protected:
     uint64_t last = 0;
     uint64_t avg = 0;
     uint64_t peak = 0;
-  };
-
-  struct QueueFrame
-  {
-    CPlaceboRendererGL* renderer = nullptr;
-    int index = -1;
-    std::atomic_bool held{false};
-    std::atomic_bool done{false};
   };
 
   bool Render(unsigned int flags, int renderBuffer, int renderBuffer2);
@@ -217,8 +213,7 @@ protected:
   static void UnmapFrameQueue(pl_gpu gpu, struct pl_frame* frame,
                               const struct pl_source_frame* src);
   static void DiscardFrameQueue(const struct pl_source_frame* src);
-  static void ReleaseQueueFrame(QueueFrame* queueFrame);
-  void ReclaimQueueFrames();
+  static void ReleaseQueueFrame(CPictureBuffer* buf);
   void ResetFrameQueueLocked();
 
   int m_iYUVRenderBuffer = 0;
@@ -228,15 +223,13 @@ protected:
   bool m_bValidated = false;
   GLenum m_textureTarget = GL_TEXTURE_2D;
   CRenderSystemGL *m_renderSystem = nullptr;
-  std::array<std::atomic_int, NUM_BUFFERS> m_queueHeld = {};
-  std::mutex m_queueFramesMutex;
-  std::vector<std::unique_ptr<QueueFrame>> m_queueFrames;
   std::mutex m_queueMutex;
   bool m_flushRendererCache = false;
   bool m_queueHasPtsBase = false;
   double m_queuePtsBase = 0.0;
   std::atomic_bool m_deinterlaceEnabled{false};
   double m_lastQueuePts = 0.0;
+  bool m_queuePrimed = false;
 
   // YUV decoder textures
   // field index 0 is full image, 1 is odd scanlines, 2 is even scanlines
