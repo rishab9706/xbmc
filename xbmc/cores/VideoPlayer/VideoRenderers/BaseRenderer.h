@@ -65,7 +65,6 @@ public:
   //! Called before the renderer is deleted to be replaced by a new one for the same playback.
   virtual void PrepareForReconfigure() {}
   virtual bool Flush(bool saveBuffers) { return false; }
-  virtual void ResetFrameQueue() {}
   virtual void SetBufferSize(int numBuffers) { }
   virtual void ReleaseBuffer(int idx) { }
   virtual bool NeedBuffer(int idx) { return false; }

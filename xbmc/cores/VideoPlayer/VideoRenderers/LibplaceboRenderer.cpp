@@ -392,17 +392,9 @@ void CPlaceboRendererGL::ReleaseQueueFrame(CPictureBuffer* buf)
 
 void CPlaceboRendererGL::ResetFrameQueue()
 {
-  std::lock_guard lock(m_queueMutex);
-  ResetFrameQueueLocked();
-}
-
-void CPlaceboRendererGL::ResetFrameQueueLocked()
-{
   if (m_queue)
     pl_queue_reset(m_queue);
 
-  // DiscardBuffer resets from the player thread, so flush GPU cache state on the render thread.
-  m_flushRendererCache = true;
   m_lastQueuePts = 0.0;
   m_queueHasPtsBase = false;
   m_queuePtsBase = 0.0;
@@ -823,6 +815,7 @@ void CPlaceboRendererGL::LoadPlane(CYuvPlane& plane, int type,
 bool CPlaceboRendererGL::Flush(bool saveBuffers)
 {
   ResetFrameQueue();
+  pl_renderer_flush_cache(m_renderer);
   bool safe = saveBuffers && CanSaveBuffers();
   glFinish();
 
@@ -2270,12 +2263,6 @@ bool CPlaceboRendererGL::RenderPlacebo(int index)
   if (pl_queue_num_frames(m_queue) == 0 || !m_queueHasPtsBase)
     return false;
 
-  if (m_flushRendererCache)
-  {
-    pl_renderer_flush_cache(m_renderer);
-    m_flushRendererCache = false;
-  }
-
   double queuePts = m_renderPts / DVD_TIME_BASE - m_queuePtsBase;
   if (!std::isfinite(queuePts))
     return false;
@@ -2302,7 +2289,7 @@ bool CPlaceboRendererGL::RenderPlacebo(int index)
   if (queueStatus == PL_QUEUE_ERR)
   {
     CLog::Log(LOGERROR, "PlaceboRendererGL: Failed to update frame queue");
-    ResetFrameQueueLocked();
+    ResetFrameQueue();
     return false;
   }
 

@@ -60,7 +60,6 @@ public:
   void AddVideoPicture(const VideoPicture &picture, int index) override;
   void UnInit() override;
   bool Flush(bool saveBuffers) override;
-  void ResetFrameQueue() override;
   void SetBufferSize(int numBuffers) override { m_NumYUVBuffers = numBuffers; }
   void ReleaseBuffer(int idx) override;
   bool NeedBuffer(int idx) override;
@@ -214,7 +213,7 @@ protected:
                               const struct pl_source_frame* src);
   static void DiscardFrameQueue(const struct pl_source_frame* src);
   static void ReleaseQueueFrame(CPictureBuffer* buf);
-  void ResetFrameQueueLocked();
+  void ResetFrameQueue();
 
   int m_iYUVRenderBuffer = 0;
   int m_NumYUVBuffers = 0;
@@ -224,7 +223,6 @@ protected:
   GLenum m_textureTarget = GL_TEXTURE_2D;
   CRenderSystemGL *m_renderSystem = nullptr;
   std::mutex m_queueMutex;
-  bool m_flushRendererCache = false;
   bool m_queueHasPtsBase = false;
   double m_queuePtsBase = 0.0;
   std::atomic_bool m_deinterlaceEnabled{false};
