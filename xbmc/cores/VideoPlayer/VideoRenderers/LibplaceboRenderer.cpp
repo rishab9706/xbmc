@@ -2289,7 +2289,7 @@ bool CPlaceboRendererGL::RenderPlacebo(int index)
       .radius = static_cast<double>(pl_frame_mix_radius(&params)),
       .vsync_duration = static_cast<double>(vsyncDuration),
       .drift_compensation = 0.0,
-      .interpolation_threshold = 0.01,
+      .interpolation_threshold = 0.0,
       .timeout = 0,
       .get_frame = nullptr,
       .priv = nullptr,
