@@ -253,8 +253,6 @@ bool CPlaceboRendererGL::ValidateRenderTarget()
 {
   if (!m_bValidated)
   {
-    ResetFrameQueue();
-
     // function pointer for texture might change in
     // call to LoadShaders
     glFinish();
@@ -392,6 +390,8 @@ void CPlaceboRendererGL::ReleaseQueueFrame(CPictureBuffer* buf)
 
 void CPlaceboRendererGL::ResetFrameQueue()
 {
+  std::lock_guard lock(m_queueMutex);
+
   if (m_queue)
     pl_queue_reset(m_queue);
 
@@ -2259,13 +2259,19 @@ bool CPlaceboRendererGL::RenderPlacebo(int index)
   const float vsyncDuration = displayFps > 0.0f ? 1.0f / displayFps
                                                 : static_cast<float>(frameDuration);
 
-  // Do not let an empty queue advance the PTS clamp across a stream reset.
-  if (pl_queue_num_frames(m_queue) == 0 || !m_queueHasPtsBase)
-    return false;
+  double queuePts = 0.0;
+  {
+    std::lock_guard lock(m_queueMutex);
+    // Do not let an empty queue advance the PTS clamp across a stream reset.
+    if (pl_queue_num_frames(m_queue) == 0 || !m_queueHasPtsBase)
+      return false;
 
-  double queuePts = m_renderPts / DVD_TIME_BASE - m_queuePtsBase;
+    queuePts = m_renderPts / DVD_TIME_BASE - m_queuePtsBase;
+  }
+
   if (!std::isfinite(queuePts))
     return false;
+
   if (queuePts < 0.0)
     queuePts = 0.0;
 
