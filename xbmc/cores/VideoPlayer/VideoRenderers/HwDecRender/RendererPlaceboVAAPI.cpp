@@ -302,7 +302,10 @@ bool CRendererPlaceboVAAPI::UploadTexture(int index)
 void CRendererPlaceboVAAPI::AfterRenderHook(int idx)
 {
   if (glIsSync(m_fences[idx]))
-    return;
+  {
+    glDeleteSync(m_fences[idx]);
+    m_fences[idx] = {};
+  }
   m_fences[idx] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
 }
 
