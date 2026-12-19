@@ -22,6 +22,7 @@
 #include "settings/Settings.h"
 #include "settings/SettingsComponent.h"
 #include "settings/lib/SettingsManager.h"
+#include "utils/ItemProperties.h"
 #include "utils/URIUtils.h"
 #include "video/VideoInfoTag.h"
 
@@ -1017,6 +1018,18 @@ TEST(TestFileItem, TestSimplePathSet)
   EXPECT_EQ("/local/path/dynamic/file.txt", item.GetDynURL().Get());
 }
 
+TEST(TestFileItem, PathAndLabelAsTheyAre)
+{
+  const CFileItem item{"/local/path/folder", "label"};
+  EXPECT_EQ(item.GetPath(), "/local/path/folder");
+  EXPECT_EQ(item.GetLabel(), "label");
+  EXPECT_FALSE(item.IsFolder());
+  EXPECT_TRUE(item.GetMimeType().empty());
+
+  const std::string label{"other"};
+  EXPECT_EQ(CFileItem("/local/path/file.txt", label).GetLabel(), "other");
+}
+
 namespace
 {
 // A plugin item as it looks once playback has resolved it: the path is still the original
@@ -1091,6 +1104,21 @@ TEST(TestFileItem, MergeInfoKeepsAResolvedDynPath)
   EXPECT_EQ("/resolved/real-stream.mkv", target.GetDynPath());
 }
 
+TEST(TestFileItem, SetFromVideoInfoTagKeepsThePathOfAnItem)
+{
+  CVideoInfoTag tag;
+  tag.m_strFileNameAndPath = "/movies/movie.mkv";
+
+  CFileItem item{"videodb://movies/titles/1", false};
+  item.SetFromVideoInfoTag(tag);
+  EXPECT_EQ("videodb://movies/titles/1", item.GetPath());
+  EXPECT_EQ("/movies/movie.mkv", item.GetDynPath());
+
+  const CFileItem newItem{tag};
+  EXPECT_EQ("/movies/movie.mkv", newItem.GetPath());
+  EXPECT_FALSE(newItem.IsFolder());
+}
+
 TEST(TestFileItem, GetSubtitleAnchorPathUsesDynPathForRegularFiles)
 {
   CFileItem item;
@@ -1154,6 +1182,22 @@ TEST(TestFileItem, TestAssignment)
   EXPECT_EQ("My Item Label", item.GetLabel());
   EXPECT_EQ("/local/path/file.txt", item.GetURL().Get());
   EXPECT_EQ("/local/path/file.txt", item.GetDynURL().Get());
+}
+
+TEST(TestFileItem, CopyUnderAnotherPath)
+{
+  CFileItem item("Movie");
+  item.SetPath("videodb://movies/titles/1");
+  item.SetDynPath("/movies/movie.mkv");
+  item.GetVideoInfoTag()->m_strTitle = "Movie";
+
+  const CFileItem copy{item, "/movies/movie.mkv"};
+
+  EXPECT_EQ("/movies/movie.mkv", copy.GetURL().Get());
+  EXPECT_EQ("/movies/movie.mkv", copy.GetDynPath());
+  EXPECT_EQ("Movie", copy.GetLabel());
+  EXPECT_EQ("Movie", copy.GetVideoInfoTag()->m_strTitle);
+  EXPECT_EQ("videodb://movies/titles/1", item.GetPath());
 }
 
 TEST(TestFileItem, MimeType)
@@ -1294,6 +1338,26 @@ TEST(TestFileItemList, StackRecordsWhatItsPartsAre)
 
   // a change to the first part is of course seen as well
   EXPECT_NE(digestOf(middle, 100, older, 100), stack);
+}
+
+TEST(TestFileItemList, StackKeepsThePathsOfItsParts)
+{
+  CFileItemList items(R"(D:\Movies\)");
+  for (const char* name : {"movie_part1", "movie_part2"})
+  {
+    auto item{std::make_shared<CFileItem>(std::string{R"(D:\Movies\)"} + name + R"(\VIDEO_TS.IFO)",
+                                          false)};
+    item->SetLabel(name);
+    items.Add(std::move(item));
+  }
+  const auto firstPart{items[0]};
+  const std::string firstPath{firstPart->GetPath()};
+
+  items.Stack();
+
+  ASSERT_EQ(1, items.Size());
+  EXPECT_TRUE(URIUtils::IsStack(items[0]->GetPath()));
+  EXPECT_EQ(firstPath, firstPart->GetPath());
 }
 
 TEST(TestFileItemList, StackSkipsUnchangedFolders)
@@ -1521,13 +1585,26 @@ TEST(TestFileItemIsSamePath, MusicDbItemResolvesThroughItsFile)
   EXPECT_FALSE(Same(dbItem, MakeItem("/music/b.mp3")));
 }
 
-TEST(TestFileItemIsSamePath, OriginalListItemUrlIsTheIdentity)
+TEST(TestFileItemIsSamePath, AResolvedDiscIsTheDiscItWasResolvedFrom)
 {
-  CFileItem resolved{MakeItem("/resolved/stream.mkv")};
-  resolved.SetProperty("original_listitem_url", "plugin://source/item/1");
+  const std::string playlist{"bluray://disc/BDMV/PLAYLIST/00800.mpls"};
+  CFileItem resolved{
+      MakeLibraryItem("videodb://movies/titles/1", playlist, 1, KODI::MEDIA::TYPE::MOVIE)};
+  resolved.GetVideoInfoTag()->SetFileNameAndPath(playlist);
+  resolved.SetProperty(KODI::ITEM::PROPERTY::UNRESOLVED_PATH, "/movies/Film.iso");
 
-  EXPECT_TRUE(Same(resolved, MakeItem("plugin://source/item/1")));
-  EXPECT_FALSE(Same(resolved, MakeItem("plugin://source/item/2")));
+  EXPECT_TRUE(Same(MakeItem("/movies/Film.iso"), resolved));
+  EXPECT_FALSE(Same(MakeItem("/movies/Other.iso"), resolved));
+}
+
+TEST(TestFileItemIsSamePath, AResolvedAddonItemIsNotTheDiscItWasResolvedFrom)
+{
+  CFileItem resolved{
+      MakeItem("plugin://plugin.video.test/play/1", "bluray://disc/BDMV/PLAYLIST/00800.mpls")};
+  resolved.SetProperty(KODI::ITEM::PROPERTY::UNRESOLVED_PATH, "/movies/Film.iso");
+
+  EXPECT_FALSE(Same(MakeItem("/movies/Film.iso"), resolved));
+  EXPECT_FALSE(Same(resolved, MakeItem("/movies/Film.iso")));
 }
 
 TEST(TestFileItemList, AddSortMethodLeavesTheSortOrderToTheView)

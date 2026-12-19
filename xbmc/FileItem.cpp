@@ -277,7 +277,12 @@ CFileItem::CFileItem(const std::shared_ptr<CPVRRecording>& record)
 }
 
 CFileItem::CFileItem(const std::shared_ptr<CPVRTimerInfoTag>& timer)
-  : m_strPath(timer->Path()),
+  : CFileItem(timer->Path(), timer)
+{
+}
+
+CFileItem::CFileItem(std::string_view path, const std::shared_ptr<CPVRTimerInfoTag>& timer)
+  : m_strPath(path),
     m_dateTime(timer->StartAsLocalTime()),
     m_bCanQueue(false),
     m_pvrTimerInfoTag(timer)
@@ -342,6 +347,12 @@ CFileItem::CFileItem(const CFileItem& item) : CGUIListItem(item)
   *this = item;
 }
 
+CFileItem::CFileItem(const CFileItem& item, std::string_view path) : CFileItem(item)
+{
+  m_strPath = path;
+  m_urlPathValid.store(false, std::memory_order_release);
+}
+
 CFileItem::CFileItem(const CGUIListItem& item) : CGUIListItem(item)
 {
   FillInMimeType(false);
@@ -357,6 +368,11 @@ CFileItem::CFileItem(const std::string& strLabel)
 CFileItem::CFileItem(const char* strLabel)
 {
   SetLabel(std::string(strLabel));
+}
+
+CFileItem::CFileItem(std::string_view path, std::string_view label) : m_strPath(path)
+{
+  SetLabel(std::string{label});
 }
 
 CFileItem::CFileItem(const CURL& path, bool bIsFolder) : m_strPath(path.Get())
@@ -1365,8 +1381,11 @@ bool CFileItem::IsSamePath(const CFileItem *item) const
       dbItem.SetProperty(ITEM::PROPERTY::ITEM_START, item->GetProperty(ITEM::PROPERTY::ITEM_START));
     return IsSamePath(&dbItem);
   }
-  if (HasProperty(ITEM::PROPERTY::ORIGINAL_LISTITEM_URL))
-    return (GetProperty(ITEM::PROPERTY::ORIGINAL_LISTITEM_URL) == item->GetPath());
+  // an add-on's item is known by its own url, whatever it resolved to
+  if (HasProperty(ITEM::PROPERTY::UNRESOLVED_PATH) && !URIUtils::IsPlugin(m_strPath))
+    return (GetProperty(ITEM::PROPERTY::UNRESOLVED_PATH) == item->GetPath());
+  if (item->HasProperty(ITEM::PROPERTY::UNRESOLVED_PATH) && !URIUtils::IsPlugin(item->GetPath()))
+    return (item->GetProperty(ITEM::PROPERTY::UNRESOLVED_PATH) == m_strPath);
   return false;
 }
 
@@ -1561,7 +1580,12 @@ void CFileItem::SetFromVideoInfoTag(const CVideoInfoTag &video)
 {
   if (!video.m_strTitle.empty())
     SetLabel(video.m_strTitle);
-  if (video.m_strFileNameAndPath.empty())
+  if (!m_strPath.empty())
+  {
+    if (!video.m_strFileNameAndPath.empty())
+      SetDynPath(video.m_strFileNameAndPath);
+  }
+  else if (video.m_strFileNameAndPath.empty())
   {
     std::string videoPath = video.m_strPath;
     URIUtils::AddSlashAtEnd(videoPath);

@@ -95,9 +95,16 @@ class CFileItem : public CGUIListItem, public IArchivable, public ISerializable,
 public:
   CFileItem();
   CFileItem(const CFileItem& item);
+  //! \brief A copy of item that refers to path instead
+  CFileItem(const CFileItem& item, std::string_view path);
   explicit CFileItem(const CGUIListItem& item);
   explicit CFileItem(const std::string& strLabel);
   explicit CFileItem(const char* strLabel);
+  //! \brief An item with path and label. Unlike CFileItem(path, isFolder), nothing is derived
+  //! from the path.
+  CFileItem(std::string_view path, std::string_view label);
+  //! \brief Keeps a string literal label from choosing CFileItem(std::string_view, bool)
+  CFileItem(std::string_view path, const char* label) : CFileItem(path, std::string_view{label}) {}
   CFileItem(const CURL& path, bool bIsFolder);
   CFileItem(std::string_view strPath, bool bIsFolder);
   explicit CFileItem(const CSong& song);
@@ -113,6 +120,7 @@ public:
   explicit CFileItem(const std::shared_ptr<PVR::CPVRChannelGroupMember>& channelGroupMember);
   explicit CFileItem(const std::shared_ptr<PVR::CPVRRecording>& record);
   explicit CFileItem(const std::shared_ptr<PVR::CPVRTimerInfoTag>& timer);
+  CFileItem(std::string_view path, const std::shared_ptr<PVR::CPVRTimerInfoTag>& timer);
   explicit CFileItem(const std::string_view path,
                      const std::shared_ptr<PVR::CPVRProvider>& provider);
   explicit CFileItem(const CMediaSource& share);
