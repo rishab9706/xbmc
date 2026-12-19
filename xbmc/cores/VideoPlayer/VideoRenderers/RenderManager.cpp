@@ -681,7 +681,7 @@ void CRenderManager::Render(bool clear, DWORD flags, DWORD alpha, bool gui)
     SPresent& m = m_Queue[m_presentsource];
 
     m_pRenderer->SetFrameContentRect(m.contentRect);
-    m_pRenderer->SetRenderPts(GetRenderPts());
+    m_pRenderer->SetRenderPts(m_renderPts);
 
     if( m.presentmethod == PRESENT_METHOD_BOB )
       PresentFields(clear, flags, alpha);
@@ -1157,6 +1157,7 @@ void CRenderManager::PrepareNextRender()
   {
     m_dvdClock.SetVsyncAdjust(0);
   }
+  m_renderPts = renderPts;
 
   CLog::LogFC(LOGDEBUG, LOGAVTIMING,
               "frameOnScreen: {:f} renderPts: {:f} nextFramePts: {:f} -> diff: {:f}  render: {} "
@@ -1241,6 +1242,9 @@ void CRenderManager::DiscardBuffer()
     m_queued.pop_front();
   }
 
+  if (m_pRenderer)
+    m_pRenderer->ResetFrameQueue();
+
   if(m_presentstep == PRESENT_READY)
     m_presentstep = PRESENT_IDLE;
   m_presentevent.notifyAll();
@@ -1290,22 +1294,4 @@ void CRenderManager::CheckEnableClockSync()
   }
 
   m_playerPort->UpdateClockSync(m_clockSync.m_enabled);
-}
-
-double CRenderManager::GetRenderPts()
-{
-  const double frameOnScreen = m_dvdClock.GetClock();
-  const double frametime =
-      1.0 / static_cast<double>(CServiceBroker::GetWinSystem()->GetGfxContext().GetFPS()) *
-      DVD_TIME_BASE;
-  const bool clockPaused = m_dvdClock.IsPaused();
-  const bool isPaused = clockPaused && !(m_pRenderer && m_pRenderer->VideoBypassesFramebuffer());
-  double renderPts = frameOnScreen;
-  if (!isPaused)
-    renderPts += m_displayLatency;
-
-  if (m_clockSync.m_enabled && !isPaused)
-    renderPts += frametime / 2 - m_clockSync.m_syncOffset;
-
-  return renderPts;
 }

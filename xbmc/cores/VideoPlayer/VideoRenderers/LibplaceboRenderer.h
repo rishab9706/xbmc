@@ -62,6 +62,7 @@ public:
   bool Flush(bool saveBuffers) override;
   void SetBufferSize(int numBuffers) override { m_NumYUVBuffers = numBuffers; }
   void ReleaseBuffer(int idx) override;
+  void ResetFrameQueue() override;
   bool NeedBuffer(int idx) override;
   void RenderUpdate(int index, int index2, bool clear, unsigned int flags, unsigned int alpha) override;
   void Update() override;
@@ -213,7 +214,7 @@ protected:
                               const struct pl_source_frame* src);
   static void DiscardFrameQueue(const struct pl_source_frame* src);
   static void ReleaseQueueFrame(CPictureBuffer* buf);
-  void ResetFrameQueue();
+  void ResetFrameQueueLocked();
 
   int m_iYUVRenderBuffer = 0;
   int m_NumYUVBuffers = 0;

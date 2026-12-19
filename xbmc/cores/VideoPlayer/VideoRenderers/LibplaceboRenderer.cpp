@@ -391,13 +391,18 @@ void CPlaceboRendererGL::ReleaseQueueFrame(CPictureBuffer* buf)
 void CPlaceboRendererGL::ResetFrameQueue()
 {
   std::lock_guard lock(m_queueMutex);
+  ResetFrameQueueLocked();
+}
 
+void CPlaceboRendererGL::ResetFrameQueueLocked()
+{
   if (m_queue)
     pl_queue_reset(m_queue);
 
   m_lastQueuePts = 0.0;
   m_queueHasPtsBase = false;
   m_queuePtsBase = 0.0;
+  m_queuePrimed = false;
 }
 
 void CPlaceboRendererGL::InitCache()
@@ -2259,15 +2264,13 @@ bool CPlaceboRendererGL::RenderPlacebo(int index)
   const float vsyncDuration = displayFps > 0.0f ? 1.0f / displayFps
                                                 : static_cast<float>(frameDuration);
 
-  double queuePts = 0.0;
-  {
-    std::lock_guard lock(m_queueMutex);
-    // Do not let an empty queue advance the PTS clamp across a stream reset.
-    if (pl_queue_num_frames(m_queue) == 0 || !m_queueHasPtsBase)
-      return false;
+  std::lock_guard lock(m_queueMutex);
 
-    queuePts = m_renderPts / DVD_TIME_BASE - m_queuePtsBase;
-  }
+  // Do not let an empty queue advance the PTS clamp across a stream reset.
+  if (!m_queue || pl_queue_num_frames(m_queue) == 0 || !m_queueHasPtsBase)
+    return false;
+
+  double queuePts = m_renderPts / DVD_TIME_BASE - m_queuePtsBase;
 
   if (!std::isfinite(queuePts))
     return false;
@@ -2295,7 +2298,7 @@ bool CPlaceboRendererGL::RenderPlacebo(int index)
   if (queueStatus == PL_QUEUE_ERR)
   {
     CLog::Log(LOGERROR, "PlaceboRendererGL: Failed to update frame queue");
-    ResetFrameQueue();
+    ResetFrameQueueLocked();
     return false;
   }
 
