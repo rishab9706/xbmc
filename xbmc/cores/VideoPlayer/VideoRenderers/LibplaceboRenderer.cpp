@@ -652,8 +652,7 @@ void CPlaceboRendererGL::AddVideoPicture(const VideoPicture &picture, int index)
 
     buf.queueHeld.store(true);
 
-    const double frameDuration =
-        m_fps > 0.0f ? 1.0 / static_cast<double>(m_fps) : 1.0 / 60.0;
+    const double frameDuration = picture.iDuration / DVD_TIME_BASE;
     const pl_source_frame source = {
         .pts = picture.pts / DVD_TIME_BASE - m_queuePtsBase,
         .duration = frameDuration,
