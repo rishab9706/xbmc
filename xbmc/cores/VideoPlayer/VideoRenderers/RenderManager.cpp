@@ -681,7 +681,6 @@ void CRenderManager::Render(bool clear, DWORD flags, DWORD alpha, bool gui)
     SPresent& m = m_Queue[m_presentsource];
 
     m_pRenderer->SetFrameContentRect(m.contentRect);
-    m_pRenderer->SetRenderPts(m_renderPts);
 
     if( m.presentmethod == PRESENT_METHOD_BOB )
       PresentFields(clear, flags, alpha);
@@ -1157,7 +1156,9 @@ void CRenderManager::PrepareNextRender()
   {
     m_dvdClock.SetVsyncAdjust(0);
   }
-  m_renderPts = renderPts;
+  
+  if (m_pRenderer)
+    m_pRenderer->SetRenderPts(renderPts);
 
   CLog::LogFC(LOGDEBUG, LOGAVTIMING,
               "frameOnScreen: {:f} renderPts: {:f} nextFramePts: {:f} -> diff: {:f}  render: {} "
