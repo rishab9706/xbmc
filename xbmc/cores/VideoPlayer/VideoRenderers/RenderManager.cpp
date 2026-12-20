@@ -1129,6 +1129,8 @@ void CRenderManager::PrepareNextRender()
   double renderPts = frameOnScreen;
   if (!isPaused)
     renderPts += m_displayLatency;
+  // display time of the vsync being rendered, no half-vsync applied
+  double targetPts = renderPts;
 
   // GetClockSpeed() keeps the last speed while paused, so check the clock itself;
   // isPaused is always false for renderers that bypass the framebuffer.
@@ -1150,7 +1152,10 @@ void CRenderManager::PrepareNextRender()
       m_dvdClock.SetVsyncAdjust(-average);
     }
     if (!isPaused)
+    {
+      targetPts -= m_clockSync.m_syncOffset;
       renderPts += frametime / 2 - m_clockSync.m_syncOffset;
+    }
   }
   else
   {
@@ -1158,7 +1163,7 @@ void CRenderManager::PrepareNextRender()
   }
   
   if (m_pRenderer)
-    m_pRenderer->SetRenderPts(renderPts);
+    m_pRenderer->SetRenderPts(targetPts);
 
   CLog::LogFC(LOGDEBUG, LOGAVTIMING,
               "frameOnScreen: {:f} renderPts: {:f} nextFramePts: {:f} -> diff: {:f}  render: {} "
