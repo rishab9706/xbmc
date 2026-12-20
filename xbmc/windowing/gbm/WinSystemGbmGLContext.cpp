@@ -38,6 +38,11 @@
 
 #include <EGL/eglext.h>
 
+#if defined(HAVE_NVDEC)
+#include "cores/VideoPlayer/DVDCodecs/Video/NVDEC.h"
+#include "cores/VideoPlayer/VideoRenderers/HwDecRender/RendererNVDECGL.h"
+#endif
+
 using namespace KODI::WINDOWING::GBM;
 
 using namespace std::chrono_literals;
@@ -46,6 +51,8 @@ CWinSystemGbmGLContext::CWinSystemGbmGLContext()
   : CWinSystemGbmEGLContext(EGL_PLATFORM_GBM_MESA, "EGL_MESA_platform_gbm")
 {
 }
+
+CWinSystemGbmGLContext::~CWinSystemGbmGLContext() = default;
 
 void CWinSystemGbmGLContext::Register()
 {
@@ -86,6 +93,11 @@ bool CWinSystemGbmGLContext::InitWindowSystem()
   {
     VAAPIRegister(m_vaapiProxy.get(), deepColor);
   }
+
+#if defined(HAVE_NVDEC)
+  if (NVDEC::CDecoder::Register(m_eglContext.GetEGLDisplay()))
+    CRendererNVDECGL::Register();
+#endif
 
   CScreenshotSurfaceGL::Register();
 

@@ -70,9 +70,8 @@ bool CDAVDirectory::GetDirectory(const CURL& url, CFileItemList &items)
     if (CDAVCommon::ValueWithoutNamespace(child, "response"))
     {
       CFileItem item;
-      CDAVCommon::ParseDavDirectoryResponse(child->ToElement(), item);
+      const CURL url3(CDAVCommon::ParseDavDirectoryResponse(child->ToElement(), item));
       const CURL& url2(url);
-      CURL url3(item.GetPath());
 
       std::string itemPath(URIUtils::AddFileToFolder(url2.GetWithoutFilename(), url3.GetFileName()));
 
@@ -89,13 +88,10 @@ bool CDAVDirectory::GetDirectory(const CURL& url, CFileItemList &items)
       // Add back protocol options
       if (!url2.GetProtocolOptions().empty())
         itemPath += "|" + url2.GetProtocolOptions();
-      item.SetPath(itemPath);
 
-      if (!item.IsURL(url))
-      {
-        CFileItemPtr pItem(new CFileItem(item));
+      auto pItem = std::make_shared<CFileItem>(item, itemPath);
+      if (!pItem->IsURL(url))
         items.Add(pItem);
-      }
     }
   }
 

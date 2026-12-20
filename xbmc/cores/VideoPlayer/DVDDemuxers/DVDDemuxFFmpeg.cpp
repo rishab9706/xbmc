@@ -1309,7 +1309,11 @@ DemuxPacket* CDVDDemuxFFmpeg::ReadInternal(bool keep)
                                               stream->time_base.den);
           pPacket->m_keyFrame = (m_pkt.pkt.flags & AV_PKT_FLAG_KEY) != 0;
 
-          CDVDDemuxUtils::StoreSideData(pPacket, &m_pkt.pkt);
+          if (!keep)
+          {
+            pPacket->pSideData = std::exchange(m_pkt.pkt.side_data, nullptr);
+            pPacket->iSideDataElems = std::exchange(m_pkt.pkt.side_data_elems, 0);
+          }
 
           CDVDInputStream::IDisplayTime* inputStream = m_pInput->GetIDisplayTime();
           if (inputStream)
@@ -2351,6 +2355,19 @@ CDemuxStream* CDVDDemuxFFmpeg::AddStream(int streamIdx)
       if (pStream->id == 0x1015)
       {
         CLog::Log(LOGDEBUG, "CDVDDemuxFFmpeg::AddStream - discarding Dolby Vision stream");
+        pStream->discard = AVDISCARD_ALL;
+        delete stream;
+        return nullptr;
+      }
+
+      // Menus are drawn by libbluray, which reads the interactive graphics stream itself. FFmpeg
+      // has no codec for it and can probe it as audio that never decodes, stalling playback.
+      if (HDMV_PID_IG_FIRST <= pStream->id && pStream->id <= HDMV_PID_IG_LAST)
+      {
+        CLog::Log(LOGDEBUG,
+                  "CDVDDemuxFFmpeg::AddStream - discarding bluray interactive graphics stream "
+                  "0x{:04x}",
+                  pStream->id);
         pStream->discard = AVDISCARD_ALL;
         delete stream;
         return nullptr;
