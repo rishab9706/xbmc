@@ -231,7 +231,6 @@ protected:
   std::atomic_bool m_deinterlaceEnabled{false};
   double m_lastQueuePts = 0.0;
   double m_lastFramePts = 0.0;
-  bool m_queuePrimed = false;
 
   // YUV decoder textures
   // field index 0 is full image, 1 is odd scanlines, 2 is even scanlines

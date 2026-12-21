@@ -402,9 +402,9 @@ void CPlaceboRendererGL::ResetFrameQueueLocked()
     pl_queue_reset(m_queue);
 
   m_lastQueuePts = 0.0;
+  m_lastFramePts = 0.0;
   m_queueHasPtsBase = false;
   m_queuePtsBase = 0.0;
-  m_queuePrimed = false;
 }
 
 void CPlaceboRendererGL::InitCache()
@@ -2306,12 +2306,8 @@ bool CPlaceboRendererGL::RenderPlacebo(int index)
     return false;
   }
 
-  if (queueStatus == PL_QUEUE_MORE && !m_queuePrimed)
-  {
+  if (queueStatus == PL_QUEUE_MORE)
     CLog::Log(LOGDEBUG, "PlaceboRendererGL: More frames needed");
-    return false;
-  }
-  m_queuePrimed = true;
 
   if (mix.num_frames == 0)
     return false;
