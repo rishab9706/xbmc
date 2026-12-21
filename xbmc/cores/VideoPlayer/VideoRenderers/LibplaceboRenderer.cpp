@@ -401,7 +401,7 @@ void CPlaceboRendererGL::ResetFrameQueueLocked()
   if (m_queue)
     pl_queue_reset(m_queue);
 
-  m_lastQueuePts = 0.0;
+  m_queueFlushCache = true;
   m_lastFramePts = 0.0;
   m_queueHasPtsBase = false;
   m_queuePtsBase = 0.0;
@@ -2270,23 +2270,42 @@ bool CPlaceboRendererGL::RenderPlacebo(int index)
 
   std::lock_guard lock(m_queueMutex);
 
-  // Do not let an empty queue advance the PTS clamp across a stream reset.
+  if (m_queueFlushCache)
+  {
+    pl_renderer_flush_cache(m_renderer);
+    m_queueFlushCache = false;
+  }
+
+  // Keep the last presented frame visible while a seek queue reset is pending.
   if (!m_queue || pl_queue_num_frames(m_queue) == 0 || !m_queueHasPtsBase)
-    return false;
+  {
+    CPictureBuffer& buf = m_buffers[index];
+    if (!buf.videoBuffer || !buf.loaded || !buf.frame.planes[0].texture)
+      return false;
+
+    if (m_passthroughHDR)
+      target_frame.color = buf.frame.color;
+
+    if (!pl_render_image(m_renderer, &buf.frame, &target_frame, &params))
+    {
+      CLog::Log(LOGERROR, "PlaceboRendererGL: Failed to render held frame");
+      return false;
+    }
+
+    AfterRenderHook(index);
+    SaveRenderParams();
+    return true;
+  }
 
   double queuePts = m_renderPts / DVD_TIME_BASE - m_queuePtsBase;
 
   if (!std::isfinite(queuePts))
     return false;
 
-  if (queuePts < 0.0)
-    queuePts = 0.0;
-
-  // RenderManager removes display latency while paused, which can move its
-  // target PTS backwards. pl_queue requires nondecreasing target timestamps.
-  if (queuePts < m_lastQueuePts)
-    queuePts = m_lastQueuePts;
-  m_lastQueuePts = queuePts;
+  // pl_queue rejects targets before the oldest queued frame.
+  pl_source_frame firstFrame = {};
+  if (pl_queue_peek(m_queue, 0, &firstFrame) && queuePts < firstFrame.pts)
+    queuePts = firstFrame.pts;
 
   const pl_queue_params queueParams = {
       .pts = queuePts,

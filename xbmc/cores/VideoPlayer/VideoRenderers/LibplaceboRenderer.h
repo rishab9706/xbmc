@@ -227,9 +227,9 @@ protected:
   CRenderSystemGL *m_renderSystem = nullptr;
   std::mutex m_queueMutex;
   bool m_queueHasPtsBase = false;
+  bool m_queueFlushCache = false;
   double m_queuePtsBase = 0.0;
   std::atomic_bool m_deinterlaceEnabled{false};
-  double m_lastQueuePts = 0.0;
   double m_lastFramePts = 0.0;
 
   // YUV decoder textures
