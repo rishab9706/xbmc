@@ -216,6 +216,8 @@ protected:
   static void ReleaseQueueFrame(CPictureBuffer* buf);
   void ResetFrameQueueLocked();
 
+  double UnroundPts(double pts, const double prev, double duration);
+
   int m_iYUVRenderBuffer = 0;
   int m_NumYUVBuffers = 0;
 
@@ -228,6 +230,7 @@ protected:
   double m_queuePtsBase = 0.0;
   std::atomic_bool m_deinterlaceEnabled{false};
   double m_lastQueuePts = 0.0;
+  double m_lastFramePts = 0.0;
   bool m_queuePrimed = false;
 
   // YUV decoder textures

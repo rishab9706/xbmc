@@ -50,6 +50,8 @@ constexpr int64_t SHADER_CACHE_OBJECT_LIMIT = 8 << 20;
 /* Large enough for the biggest 3DLUT Kodi allows (256^3, 16-bit). */
 constexpr int64_t ICC_CACHE_LIMIT = 128 << 20;
 
+constexpr double PTS_ROUNDING_TOLERANCE = 0.001 * 3 + 0.0001;
+
 pl_voidfunc_t GetProcAddress(void* priv, const char* procname)
 {
   return CEGLUtils::GetRequiredProcAddress<pl_voidfunc_t>(procname);
@@ -653,8 +655,11 @@ void CPlaceboRendererGL::AddVideoPicture(const VideoPicture &picture, int index)
     buf.queueHeld.store(true);
 
     const double frameDuration = picture.iDuration / DVD_TIME_BASE;
+    double pts = buf.pts / DVD_TIME_BASE - m_queuePtsBase;
+    pts = UnroundPts(pts, m_lastFramePts, frameDuration);
+    m_lastFramePts = pts;
     const pl_source_frame source = {
-        .pts = picture.pts / DVD_TIME_BASE - m_queuePtsBase,
+        .pts = pts,
         .duration = frameDuration,
         .first_field = m_deinterlaceEnabled ? buf.firstField : PL_FIELD_NONE,
         .frame_data = &buf,
@@ -2657,4 +2662,13 @@ int CPlaceboRendererGL::GetOutputBitDepth() const
   CLog::Log(LOGDEBUG, "Output bit depth: {}bit", r);
   
   return r ? r : 8;
+}
+
+double CPlaceboRendererGL::UnroundPts(double pts, const double prev, double duration)
+{
+  double unrounded = prev + duration;
+  bool rounded = duration > 0 && std::abs(pts - unrounded) < PTS_ROUNDING_TOLERANCE;
+  if (rounded)
+    pts = unrounded + (pts - unrounded) / 64;
+  return pts;
 }
