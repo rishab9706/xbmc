@@ -738,6 +738,17 @@ int CSelectionStreams::CountTypeOfSource(StreamType type, StreamSource source) c
     [&](const SelectionStream& stream) {return (stream.type == type) && (stream.source == source);});
 }
 
+bool CSelectionStreams::Matches(StreamType type,
+                                StreamSource source,
+                                const std::vector<CDemuxStream*>& streams) const
+{
+  // Stream ids are unique, so equal counts and each stream found mean the same streams
+  const auto contains = [&](const CDemuxStream* stream)
+  { return Contains(type, source, stream->demuxerId, stream->uniqueId); };
+  return std::cmp_equal(streams.size(), CountTypeOfSource(type, source)) &&
+         std::ranges::all_of(streams, contains);
+}
+
 int CSelectionStreams::CountType(StreamType type) const
 {
   return std::count_if(m_Streams.begin(), m_Streams.end(),
@@ -1482,6 +1493,8 @@ void CVideoPlayer::Prepare()
   m_offset_pts = 0;
   m_CurrentAudio.lastdts = DVD_NOPTS_VALUE;
   m_CurrentVideo.lastdts = DVD_NOPTS_VALUE;
+  m_CurrentAudio.dispTime = 0;
+  m_CurrentVideo.dispTime = 0;
 
   IPlayerCallback *cb = &m_callback;
   CFileItem fileItem = m_item;
@@ -1946,8 +1959,9 @@ void CVideoPlayer::Process()
             break;
 
           first = false;
-          if (m_pCCDemuxer->GetNrOfStreams() !=
-              m_SelectionStreams.CountTypeOfSource(StreamType::SUBTITLE, STREAM_SOURCE_VIDEOMUX))
+          // The number alone misses the 708 stream replacing the 608 one in a single read
+          if (!m_SelectionStreams.Matches(StreamType::SUBTITLE, STREAM_SOURCE_VIDEOMUX,
+                                          m_pCCDemuxer->GetStreams()))
           {
             m_SelectionStreams.Clear(StreamType::SUBTITLE, STREAM_SOURCE_VIDEOMUX);
             m_SelectionStreams.Update(NULL, m_pCCDemuxer.get(), "");
@@ -6373,7 +6387,8 @@ void CVideoPlayer::UpdatePlayState(double timeout)
   }
   else
   {
-    state.canseek = true;
+    // A seek that fails moves the time all the same
+    state.canseek = !m_pDemuxer || m_pDemuxer->CanSeek();
     state.canpause = true;
   }
 

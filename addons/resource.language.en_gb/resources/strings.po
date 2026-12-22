@@ -26779,3 +26779,9 @@ msgstr ""
 msgctxt "#40873"
 msgid "Motion interpolation"
 msgstr ""
+
+#. Error message when browsing a repository that has no directory serving this version of Kodi
+#: xbmc/addons/AddonRepos.cpp
+msgctxt "#40874"
+msgid "The repository does not support this version of Kodi."
+msgstr ""

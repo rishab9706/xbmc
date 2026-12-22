@@ -261,7 +261,7 @@ The build produces four files in the build directory:
 |---|---|
 | `kodi.js` | Emscripten loader and JS glue |
 | `kodi.wasm` | Compiled Kodi |
-| `kodi.data` | Virtual filesystem image: `addons`, `media`, `system` and `userdata` mounted at `/kodi`, plus the Python standard library |
+| `kodi.data` | Virtual filesystem image: `addons`, `media`, `system` and `userdata` mounted at `/kodi`, plus the Python standard library. It is LZ4-compressed: it stays compressed in memory and is decompressed as files are read. Its files are read-only and cannot be memory-mapped |
 | `audio_worklet_processor.js` | Audio processor, loaded by `kodi.js` as an `AudioWorklet` module |
 
 **[back to top](#table-of-contents)**
@@ -412,6 +412,8 @@ For manual validation use at least one H.264 MP4 and one VP9 WebM sample and che
 In a browser with the File System Access API (desktop Chromium browsers), the file browser has an **Add folder from this device...** entry next to **Add network location...**. It opens the browser's folder picker; the chosen folder then appears among the local drives as `device://<folder name>/` and can be added as a source. **Remove** in its context menu there makes Kodi forget the folder. This is also the way to play from a network share: mount it in the operating system and choose the mounted folder.
 
 The browser keeps the access for later sessions and may ask to confirm it again. Access is read-only. The browser refuses some folders, such as the home folder, the desktop and the documents and downloads folders; their subfolders are accepted.
+
+On a Samsung TV there is no folder picker. The USB storages plugged into the TV are listed as removable drives instead, as `device://<storage label>/` (for example `device://removable_sda1/`). The TV does not report the volume name, so a drive shows under the name of its mount point, such as `USBDriveA1`. This uses the Tizen Filesystem API with the `filesystem.read` and `externalstorage` privileges, and `filesystem.write` to be told when a storage is plugged in or removed, all declared in `tools/wasm/tizen/config.xml.in`. Access is read-only.
 
 ## Samsung TV information
 

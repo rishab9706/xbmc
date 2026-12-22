@@ -396,7 +396,7 @@ std::string CUtil::GetTitleFromPath(const CURL& url, bool bIsFolder /* = false *
     }
   }
 
-  // Folder of this device chosen in the browser (wasm)
+  // Folder or USB storage of this device (wasm)
   else if (url.IsProtocol("device") && strFilename.empty())
   {
     std::vector<CMediaSource> drives;
@@ -2082,13 +2082,11 @@ int CUtil::DetermineArchiveAndScanForAssociatedItems(const std::string& path,
                                                      std::vector<std::string>& associatedFiles,
                                                      int depth /* = 0 */)
 {
-  std::string archiveExtensions{CServiceBroker::GetFileExtensionProvider().GetArchiveExtensions()};
-  if (!archiveExtensions.empty() && archiveExtensions.back() != '|')
-    archiveExtensions += '|';
-  const std::string extension{URIUtils::GetExtension(path)};
-
+  // .tar.gz and the like are only in the compound list
+  const auto& extensions{CServiceBroker::GetFileExtensionProvider()};
   if (URIUtils::IsRAR(path) || URIUtils::IsZIP(path) ||
-      (!extension.empty() && archiveExtensions.find(extension + "|") != std::string::npos))
+      URIUtils::HasExtension(path, extensions.GetArchiveExtensions() + '|' +
+                                       extensions.GetCompoundArchiveExtensions()))
   {
     return ScanArchiveForAssociatedItems(path, videoName, item_exts, associatedFiles, depth);
   }

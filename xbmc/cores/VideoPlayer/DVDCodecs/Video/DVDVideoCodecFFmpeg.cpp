@@ -352,6 +352,7 @@ bool CDVDVideoCodecFFmpeg::Open(CDVDStreamInfo &hints, CDVDCodecOptions &options
   m_exportDoviRpu =
       (doviProfile == 5 || doviProfile == 7 || doviProfile == 8 || doviProfile == 10) &&
       m_processInfo.WantsDolbyVisionRpu();
+  m_hdr10Plus = false;
   m_av1DoviRpus.clear();
 
   const AVCodec* pCodec = nullptr;
@@ -1260,12 +1261,17 @@ bool CDVDVideoCodecFFmpeg::GetPictureCommon(VideoPicture* pVideoPicture)
     sd = av_frame_get_side_data(m_pFrame, AV_FRAME_DATA_DYNAMIC_HDR_PLUS);
     if (sd)
     {
+      m_hdr10Plus = true;
+      pVideoPicture->hasDynamicMetadata = true;
+      pVideoPicture->dynamicMetadata = *(AVDynamicHDRPlus *)sd->data;
+    }
+
+    if (m_hdr10Plus)
+    {
       if (pVideoPicture->hdrType == StreamHdrType::HDR_TYPE_HDR10)
         pVideoPicture->hdrType = StreamHdrType::HDR_TYPE_HDR10PLUS;
       else
         pVideoPicture->hdrTypeAlt = StreamHdrType::HDR_TYPE_HDR10PLUS;
-      pVideoPicture->hasDynamicMetadata = true;
-      pVideoPicture->dynamicMetadata = *(AVDynamicHDRPlus *)sd->data;
     }
   }
 

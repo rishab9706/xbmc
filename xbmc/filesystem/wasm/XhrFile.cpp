@@ -290,7 +290,7 @@ CXhrFile::Response CXhrFile::Fetch(const Request& request,
                                    const std::string& method,
                                    const std::string& body,
                                    int64_t rangeStart,
-                                   int64_t rangeLength) const
+                                   int64_t rangeLength)
 {
   Response out;
   if (m_cancelled)
@@ -303,10 +303,12 @@ CXhrFile::Response CXhrFile::Fetch(const Request& request,
   if (rangeLength > 0)
     headers += StringUtils::Format("Range:bytes={}-{}\n", rangeStart, rangeStart + rangeLength - 1);
 
+  const auto start = std::chrono::steady_clock::now();
   out.status =
       kodi_xhr_request(method.c_str(), request.url.c_str(), body.empty() ? nullptr : body.data(),
                        static_cast<int>(body.size()), headers.empty() ? nullptr : headers.c_str(),
                        request.userAgent.c_str(), request.referer.c_str(), request.timeout, 1);
+  m_downloadTime += std::chrono::steady_clock::now() - start;
   if (out.status <= 0)
   {
     out.error = FetchString(2);
@@ -317,6 +319,7 @@ CXhrFile::Response CXhrFile::Fetch(const Request& request,
   out.responseUrl = FetchString(1);
   out.redirected = kodi_xhr_redirected() != 0;
   const int bodySize = kodi_xhr_body_size();
+  m_downloadedBytes += bodySize;
   if (bodySize > MAX_EAGER_RESPONSE_BYTES)
   {
     kodi_xhr_copy_body(nullptr, 0); // drops the body
@@ -633,6 +636,8 @@ void CXhrFile::Close()
   m_rangeSupported = false;
   m_opened = false;
   m_httpResponse = -1;
+  m_downloadedBytes = 0;
+  m_downloadTime = {};
   m_url.clear();
   m_effectiveUrl.clear();
   m_redirectUrl.clear();
@@ -643,7 +648,8 @@ const std::string CXhrFile::GetProperty(XFILE::FileProperty type, const std::str
   switch (type)
   {
     case FileProperty::RESPONSE_PROTOCOL:
-      return m_httpHeader.GetProtoLine();
+      // XMLHttpRequest has the status but no status line.
+      return m_httpResponse > 0 ? "HTTP/1.1 " + std::to_string(m_httpResponse) : std::string();
     case FileProperty::RESPONSE_HEADER:
       return m_httpHeader.GetValue(name);
     case FileProperty::CONTENT_TYPE:
@@ -670,6 +676,12 @@ const std::vector<std::string> CXhrFile::GetPropertyValues(XFILE::FileProperty t
   if (value.empty())
     return {};
   return {std::move(value)};
+}
+
+double CXhrFile::GetDownloadSpeed()
+{
+  const double seconds = m_downloadTime.count();
+  return seconds > 0.0 ? static_cast<double>(m_downloadedBytes) / seconds : 0.0;
 }
 
 int CXhrFile::IoControl(IOControl request, void* param)

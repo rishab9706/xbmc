@@ -111,10 +111,12 @@ public:
   CFileItem(const CSong& song, const MUSIC_INFO::CMusicInfoTag& music);
   CFileItem(const CURL &path, const CAlbum& album);
   CFileItem(std::string_view path, const CAlbum& album);
-  explicit CFileItem(const CArtist& artist);
+  CFileItem(std::string_view path, const CArtist& artist);
   explicit CFileItem(const CGenre& genre);
   explicit CFileItem(const MUSIC_INFO::CMusicInfoTag& music);
   explicit CFileItem(const CVideoInfoTag& movie);
+  //! \brief An item filled in from the tag like CFileItem(tag), that refers to path instead
+  CFileItem(std::string_view path, const CVideoInfoTag& tag);
   explicit CFileItem(const std::shared_ptr<PVR::CPVREpgInfoTag>& tag);
   explicit CFileItem(const std::shared_ptr<PVR::CPVREpgSearchFilter>& filter);
   explicit CFileItem(const std::shared_ptr<PVR::CPVRChannelGroupMember>& channelGroupMember);
@@ -132,10 +134,8 @@ public:
   CGUIListItem* Clone() const override { return new CFileItem(*this); }
 
   const CURL& GetURL() const;
-  void SetURL(const CURL& url);
   bool IsURL(const CURL& url) const;
   const std::string& GetPath() const;
-  void SetPath(std::string path);
   bool IsPath(const std::string& path, bool ignoreURLOptions = false) const;
 
   const CURL& GetDynURL() const;
@@ -539,7 +539,7 @@ public:
   void SetFromAlbum(const CAlbum &album);
   /*! \brief Sets details using the information from the CSong object
    Sets the song in the music info tag and uses its information to set the
-   label, path, song-specific properties and artwork.
+   label, song-specific properties and artwork, and the path of an item that has none.
    \param song song details to use and set
    */
   void SetFromSong(const CSong &song);
@@ -560,6 +560,10 @@ public:
   void LoadEmbeddedCue();
   bool HasCueDocument() const;
   bool LoadTracksFromCueDocument(CFileItemList& scannedItems);
+
+protected:
+  //! \brief The path of an item is given on construction, only derived classes can change it
+  void SetPath(std::string path);
 
 private:
   /*! \brief Recalculate item's MIME type if it is not set or is set to "application/octet-stream".

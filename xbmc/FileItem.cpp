@@ -142,6 +142,12 @@ CFileItem::CFileItem(const CVideoInfoTag& movie)
   SetFromVideoInfoTag(movie);
 }
 
+CFileItem::CFileItem(std::string_view path, const CVideoInfoTag& tag) : CFileItem(tag)
+{
+  m_strPath = path;
+  m_urlPathValid.store(false, std::memory_order_release);
+}
+
 void CFileItem::FillMusicInfoTag(const std::shared_ptr<const CPVREpgInfoTag>& tag)
 {
   CMusicInfoTag* musictag = GetMusicInfoTag(); // create (!) the music tag.
@@ -324,7 +330,7 @@ CFileItem::CFileItem(std::string_view path, const std::shared_ptr<CPVRProvider>&
   FillInMimeType(false);
 }
 
-CFileItem::CFileItem(const CArtist& artist) : m_strPath(artist.strArtist)
+CFileItem::CFileItem(std::string_view path, const CArtist& artist) : m_strPath(path)
 {
   SetLabel(artist.strArtist);
   SetFolder(true);
@@ -1705,14 +1711,17 @@ void CFileItem::SetFromSong(const CSong &song)
 {
   if (!song.strTitle.empty())
     SetLabel(song.strTitle);
-  if (song.idSong > 0)
+  if (m_strPath.empty())
   {
-    std::string strExt = URIUtils::GetExtension(song.strFileName);
-    SetPath(StringUtils::Format("{}{}{}", MUSIC::DB_PATH::SONGS, song.idSong, strExt));
-  }
-  else if (!song.strFileName.empty())
-  {
-    SetPath(song.strFileName);
+    if (song.idSong > 0)
+    {
+      std::string strExt = URIUtils::GetExtension(song.strFileName);
+      SetPath(StringUtils::Format("{}{}{}", MUSIC::DB_PATH::SONGS, song.idSong, strExt));
+    }
+    else if (!song.strFileName.empty())
+    {
+      SetPath(song.strFileName);
+    }
   }
   GetMusicInfoTag()->SetSong(song);
   m_lStartOffset = song.iStartOffset;
@@ -1724,13 +1733,6 @@ void CFileItem::SetFromSong(const CSong &song)
   FillInMimeType(false);
 }
 
-/**
-* @todo Ideally this (and SetPath) would not be available outside of construction
-* for CFileItem objects, or at least restricted to essentially be equivalent
-* to construction. This would require re-formulating a bunch of CFileItem
-* construction, and also allowing CFileItemList to have its own (public)
-* SetURL() function, so for now we give direct access.
-*/
 const std::string& CFileItem::GetPath() const
 {
   return m_strPath;
@@ -1741,11 +1743,6 @@ void CFileItem::SetPath(std::string path)
   std::unique_lock lock(m_urlMutex);
   m_strPath = std::move(path);
   m_urlPathValid.store(false, std::memory_order_release);
-}
-
-void CFileItem::SetURL(const CURL& url)
-{
-  SetPath(url.Get());
 }
 
 const CURL& CFileItem::GetCachedURL(CURL& url,
