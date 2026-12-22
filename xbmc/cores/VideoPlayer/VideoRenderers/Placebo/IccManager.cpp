@@ -15,7 +15,7 @@ void CIccManager::Init(pl_log log, pl_cache cache)
   Update(log);
 }
 
-void CIccManager::Load(pl_log log)
+void CIccManager::Load(pl_log log, bool useVcgt)
 {
   XFILE::CFile iccFile;
   m_iccData.clear();
@@ -34,7 +34,7 @@ void CIccManager::Load(pl_log log)
 
   m_iccParams = pl_icc_default_params;
   m_iccParams.size_r = m_iccParams.size_g = m_iccParams.size_b = m_iccLutSize;
-  m_iccParams.use_vcgt = true;
+  m_iccParams.use_vcgt = useVcgt;
   m_iccParams.vcgt_size = 256;
   m_iccParams.intent = PL_INTENT_RELATIVE_COLORIMETRIC;
   m_iccParams.max_luma = 0.0f;
@@ -70,6 +70,7 @@ void CIccManager::Update(pl_log log)
   const std::string path =
       enabled ? settings->GetString(CSettings::SETTING_VIDEOSCREEN_DISPLAYPROFILE) : "";
   const int lutSize = 1 << settings->GetInt("videoscreen.cmslutsize");
+  const bool useVcgt = settings->GetBool("videoscreen.cmsvcgt");
 
   if (!enabled || path.empty())
   {
@@ -79,22 +80,24 @@ void CIccManager::Update(pl_log log)
 
   const bool pathChanged = (path != m_iccPath);
   const bool sizeChanged = (lutSize != m_iccLutSize);
+  const bool vcgtChanged = (useVcgt != m_iccParams.use_vcgt);
 
   if (!m_icc || pathChanged)
   {
     m_iccPath = path;
     m_iccLutSize = lutSize;
 
-    Load(log);
+    Load(log, useVcgt);
 
     return;
   }
 
-  if (!sizeChanged)
+  if (!sizeChanged && !vcgtChanged)
     return;
 
   m_iccLutSize = lutSize;
   m_iccParams.size_r = m_iccParams.size_g = m_iccParams.size_b = m_iccLutSize;
+  m_iccParams.use_vcgt = useVcgt;
   m_iccParams.cache = m_cache;
 
   if (!pl_icc_update(log, &m_icc, &m_iccProfile, &m_iccParams))

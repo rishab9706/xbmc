@@ -447,6 +447,10 @@ void CSettingConditions::Initialize()
   m_simpleConditions.emplace("have_lcms2");
 #endif
 
+#if defined(HAS_PLACEBO) && defined(HAS_GL)
+  m_simpleConditions.emplace("has_placebo");
+#endif
+
 #ifdef TARGET_ANDROID
   m_simpleConditions.emplace("isstandalone");
 #else

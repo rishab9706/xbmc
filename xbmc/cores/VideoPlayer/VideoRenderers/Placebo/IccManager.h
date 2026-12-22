@@ -30,7 +30,7 @@ public:
   pl_icc_object m_icc = nullptr;
 
 private:
-  void Load(pl_log log);
+  void Load(pl_log log, bool useVcgt);
 
   pl_icc_profile m_iccProfile = {};
   pl_icc_params m_iccParams = pl_icc_default_params;

@@ -3359,6 +3359,21 @@
           </dependencies>
           <control type="spinner" format="integer" />
         </setting>
+        <setting id="videoscreen.cmsvcgt" type="boolean" label="36647" help="36648">
+          <requirement>
+            <and>
+              <condition>HAS_GL</condition>
+              <condition>HAS_PLACEBO</condition>
+            </and>
+          </requirement>
+          <level>3</level>
+          <default>true</default>
+          <dependencies>
+            <dependency type="visible" setting="videoscreen.cmsenabled" operator="is">true</dependency>
+            <dependency type="visible" setting="videoscreen.cmsmode" operator="is">1</dependency>
+          </dependencies>
+          <control type="toggle" />
+        </setting>
       </group>
       <group id="2" label="39191">
       <setting id="videoscreen.usesystemsdrpeakluminance" type="boolean" label="36096" help="39190">

@@ -23394,7 +23394,19 @@ msgctxt "#36646"
 msgid "During a slideshow, show the date and time from a picture's EXIF metadata, if it has them. Not every skin supports this."
 msgstr ""
 
-#empty strings from id 36647 to 36898
+#: system/settings/settings.xml
+#: xbmc/video/dialogs/GUIDialogCMSSettings.cpp
+msgctxt "#36647"
+msgid "Apply VCGT"
+msgstr ""
+
+#. Description of setting "System -> Video output -> Apply VCGT" with label #36647
+#: system/settings/settings.xml
+msgctxt "#36648"
+msgid "Apply the video card gamma table (VCGT) stored in the ICC profile. Disable this if the display calibration is already applied by the operating system or graphics driver."
+msgstr ""
+
+#empty strings from id 36649 to 36898
 
 #. Description of setting with label #729 "Enable SSL"
 #: system/settings/settings.xml

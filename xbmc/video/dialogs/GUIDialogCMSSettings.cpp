@@ -40,6 +40,7 @@
 #define SETTING_VIDEO_CMSGAMMAMODE        "videoscreen.cmsgammamode"
 #define SETTING_VIDEO_CMSGAMMA            "videoscreen.cmsgamma"
 #define SETTING_VIDEO_CMSLUTSIZE          "videoscreen.cmslutsize"
+#define SETTING_VIDEO_CMSVCGT             "videoscreen.cmsvcgt"
 
 CGUIDialogCMSSettings::CGUIDialogCMSSettings()
     : CGUIDialogSettingsManualBase(WINDOW_DIALOG_CMS_OSD_SETTINGS, "DialogSettings.xml")
@@ -178,6 +179,11 @@ void CGUIDialogCMSSettings::InitializeSettings()
   entries.emplace_back(36596, 8);
   std::shared_ptr<CSettingInt> settingCmsLutSize = AddSpinner(groupColorManagement, SETTING_VIDEO_CMSLUTSIZE, 36576, SettingLevel::Basic, currentLutSize, entries);
   settingCmsLutSize->SetDependencies(depsCmsIcc);
+
+#if defined(HAS_PLACEBO) && defined(HAS_GL)
+  std::shared_ptr<CSettingBool> settingCmsVcgt = AddToggle(groupColorManagement, SETTING_VIDEO_CMSVCGT, 36647, SettingLevel::Basic, settings->GetBool(SETTING_VIDEO_CMSVCGT));
+  settingCmsVcgt->SetDependencies(depsCmsIcc);
+#endif
 }
 
 void CGUIDialogCMSSettings::OnSettingChanged(const std::shared_ptr<const CSetting>& setting)
@@ -204,6 +210,10 @@ void CGUIDialogCMSSettings::OnSettingChanged(const std::shared_ptr<const CSettin
     CServiceBroker::GetSettingsComponent()->GetSettings()->SetInt(SETTING_VIDEO_CMSGAMMA, static_cast<float>(std::static_pointer_cast<const CSettingNumber>(setting)->GetValue())*100);
   else if (settingId == SETTING_VIDEO_CMSLUTSIZE)
     CServiceBroker::GetSettingsComponent()->GetSettings()->SetInt(SETTING_VIDEO_CMSLUTSIZE, std::static_pointer_cast<const CSettingInt>(setting)->GetValue());
+#if defined(HAS_PLACEBO) && defined(HAS_GL)
+  else if (settingId == SETTING_VIDEO_CMSVCGT)
+    CServiceBroker::GetSettingsComponent()->GetSettings()->SetBool(SETTING_VIDEO_CMSVCGT, std::static_pointer_cast<const CSettingBool>(setting)->GetValue());
+#endif
 }
 
 bool CGUIDialogCMSSettings::OnBack(int actionID)
