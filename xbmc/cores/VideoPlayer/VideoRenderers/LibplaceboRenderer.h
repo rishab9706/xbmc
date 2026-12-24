@@ -214,8 +214,6 @@ protected:
   static void ReleaseQueueFrame(CPictureBuffer* buf);
   void ResetFrameQueueLocked();
 
-  double UnroundPts(double pts, const double prev, double duration);
-
   int m_iYUVRenderBuffer = 0;
   int m_NumYUVBuffers = 0;
 
@@ -228,7 +226,6 @@ protected:
   bool m_queueFlushCache = false;
   double m_queuePtsBase = 0.0;
   std::atomic_bool m_deinterlaceEnabled{false};
-  double m_lastFramePts = 0.0;
 
   // YUV decoder textures
   // field index 0 is full image, 1 is odd scanlines, 2 is even scanlines
