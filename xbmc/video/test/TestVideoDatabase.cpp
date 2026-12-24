@@ -889,6 +889,30 @@ TEST_F(TestVideoDatabase, AnEpisodeListedIsItsIdUnderItsSeasonAndItsShowSeasonAn
   EXPECT_EQ(show + "1/" + episode, everywhere[0]->GetPath());
 }
 
+TEST_F(TestVideoDatabase, SavingAnEpisodeLoadedWithoutItsUniqueIdsKeepsThem)
+{
+  const int idShow{AddTvShow("/shows/Show/")};
+  ASSERT_GT(idShow, 0);
+  CVideoInfoTag tag{Tag("/shows/Show/Show S01E01.mkv")};
+  tag.m_iSeason = 1;
+  tag.m_iEpisode = 1;
+  tag.SetUniqueID("100", "tmdb", true);
+  tag.SetUniqueID("tt1", "imdb");
+  const int idEpisode{m_db.SetDetailsForEpisode(tag, KODI::ART::Artwork{}, idShow)};
+  ASSERT_GT(idEpisode, 0);
+
+  // Loaded as for a listing, which the thumb extractor saves back
+  CVideoInfoTag listed;
+  ASSERT_TRUE(m_db.GetEpisodeInfo("", listed, idEpisode, VideoDbDetailsNone));
+  ASSERT_EQ(1u, listed.GetUniqueIDs().size());
+  ASSERT_GT(m_db.SetDetailsForEpisode(listed, KODI::ART::Artwork{}, idShow, idEpisode), 0);
+
+  CVideoInfoTag stored;
+  ASSERT_TRUE(m_db.GetEpisodeInfo("", stored, idEpisode));
+  EXPECT_EQ("tt1", stored.GetUniqueID("imdb"));
+  EXPECT_EQ("100", stored.GetUniqueID());
+}
+
 TEST_F(TestVideoDatabase, ATvShowListedIsAFolderWithItsEpisodeCounts)
 {
   const int idShow{AddTvShow("/shows/Show/")};
@@ -977,6 +1001,27 @@ TEST_F(TestVideoDatabase, AMusicVideoListedIsItsIdAndAnArtistsListIsTitledWithTh
   ASSERT_TRUE(m_db.GetMusicVideosByWhere(url.ToString(), CDatabase::Filter(), byArtist));
   ASSERT_EQ(1, byArtist.Size());
   EXPECT_EQ("Singer", byArtist.GetProperty(KODI::ITEM::PROPERTY::CUSTOM_TITLE).asString());
+}
+
+TEST_F(TestVideoDatabase, AMusicVideoAlbumListingIsNotDuplicatedWhenRepeated)
+{
+  CVideoInfoTag tag{Tag("/musicvideos/Song.mkv")};
+  tag.m_strAlbum = "Album";
+  tag.m_artist = {"Singer"};
+  const int idVideo{m_db.SetDetailsForMusicVideo(tag, KODI::ART::Artwork{})};
+  ASSERT_GT(idVideo, 0);
+
+  CFileItemList items;
+  ASSERT_TRUE(
+      m_db.GetMusicVideoAlbumsNav("videodb://musicvideos/albums/", items, CDatabase::Filter()));
+  ASSERT_EQ(1, items.Size());
+  EXPECT_EQ("videodb://musicvideos/albums/" + std::to_string(idVideo) + "/", items[0]->GetPath());
+  EXPECT_EQ("Album", items[0]->GetLabel());
+  EXPECT_TRUE(items[0]->IsFolder());
+
+  ASSERT_TRUE(
+      m_db.GetMusicVideoAlbumsNav("videodb://musicvideos/albums/", items, CDatabase::Filter()));
+  EXPECT_EQ(1, items.Size());
 }
 
 TEST_F(TestVideoDatabase, AnItemOfABrowseListingIsOfTheKindBrowsedBy)
