@@ -2556,8 +2556,12 @@ DEBUG_INFO_VIDEO CPlaceboRendererGL::GetDebugInfo(int idx)
     info.render += "HDR ";
   info.render += StringUtils::Format("{}bit", GetOutputBitDepth());
 
-  info.render += StringUtils::Format("\nFrames queued: {}",
-                                     m_queue ? pl_queue_num_frames(m_queue) : 0);
+  info.render += StringUtils::Format("\nFrames queued: {}"
+                                     "\nEstimate fps: {}"
+                                     "\nEstimate vps: {}",
+                                     m_queue ? pl_queue_num_frames(m_queue) : 0,
+                                     pl_queue_estimate_fps(m_queue),
+                                     pl_queue_estimate_vps(m_queue));
                     
   m_shaderInfoTimer.Set(std::chrono::milliseconds(1000));
   return info;
