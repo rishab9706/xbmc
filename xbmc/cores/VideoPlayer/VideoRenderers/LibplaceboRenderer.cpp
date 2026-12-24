@@ -315,27 +315,21 @@ void CPlaceboRendererGL::ShaderInfoCallback(void* priv, const pl_render_info* in
   if (info->index < 0 || info->index >= MAX_SHADER_PASSES)
     return;
 
-  if (info->stage == PL_RENDER_STAGE_FRAME)
+  ShaderPassInfo* frame = nullptr;
+  switch (info->stage)
   {
-    ShaderPassInfo& pass = self->m_shaderFreshPasses[info->index];
-    const char* description = info->pass->shader->description;
-    pass.description = description ? description : "";
-    pass.last = info->pass->last;
-    pass.avg = info->pass->average;
-    pass.peak = info->pass->peak;
-    self->m_shaderFreshCount = info->index + 1;
+  case PL_RENDER_STAGE_FRAME: 
+    frame = &self->m_shaderFreshInfo;
+    break;
+  case PL_RENDER_STAGE_BLEND:
+    frame = &self->m_shaderRedrawInfo;
+    break;
+  default:
+    return;
   }
 
-  if (info->stage == PL_RENDER_STAGE_BLEND)
-  {
-    ShaderPassInfo& pass = self->m_shaderRedrawPasses[info->index];
-    const char* description = info->pass->shader->description;
-    pass.description = description ? description : "";
-    pass.last = info->pass->last;
-    pass.avg = info->pass->average;
-    pass.peak = info->pass->peak;
-    self->m_shaderRedrawCount = info->index + 1;
-  }
+  frame->count = info->index + 1;
+  pl_dispatch_info_move(&frame->info[info->index], info->pass);
 }
 
 bool CPlaceboRendererGL::MapFrameQueue(pl_gpu gpu,
@@ -2485,8 +2479,11 @@ CRenderInfo CPlaceboRendererGL::GetRenderInfo()
 
 DEBUG_INFO_VIDEO CPlaceboRendererGL::GetDebugInfo(int idx)
 {
-  DEBUG_INFO_VIDEO info;
+  DEBUG_INFO_VIDEO& info = m_debugInfo;
   if (idx < 0 || idx >= m_NumYUVBuffers)
+    return info;
+
+  if (!m_shaderInfoTimer.IsTimePast())
     return info;
 
   const CPictureBuffer& buf = m_buffers[idx];
@@ -2533,84 +2530,42 @@ DEBUG_INFO_VIDEO CPlaceboRendererGL::GetDebugInfo(int idx)
   else
     info.metaLight += "none";
 
-  if (m_shaderInfoTimer.IsTimePast())
+  info.shader = "Shader:";
+  if (m_shaderFreshInfo.count == 0)
+    info.shader += " none";
+
+  for (int i = 0; i < m_shaderFreshInfo.count; ++i)
   {
-    m_shaderInfoCache = "Shader:";
-    if (m_shaderFreshCount == 0 && m_shaderRedrawCount == 0)
-      m_shaderInfoCache += " none";
-
-    for (int i = 0; i < m_shaderFreshCount; ++i)
-    {
-      const ShaderPassInfo& pass = m_shaderFreshPasses[i];
-      m_shaderInfoCache += StringUtils::Format("\n\\h\\h\\h\\h{} | avg {:.3f}ms peak {:.3f}ms",
-                                               pass.description.empty() ? "?" : pass.description,
-                                               pass.avg / 1e6, pass.peak / 1e6);
-    }
-
-    m_shaderInfoCache += StringUtils::Format("\n\\h\\hRedraw:");
-    for (int i = 0; i < m_shaderRedrawCount; ++i)
-    {
-      const ShaderPassInfo& pass = m_shaderRedrawPasses[i];
-      m_shaderInfoCache += StringUtils::Format("\n\\h\\h\\h\\h{} | avg {:.3f}ms peak {:.3f}ms",
-                                               pass.description.empty() ? "?" : pass.description,
-                                               pass.avg / 1e6, pass.peak / 1e6);
-    }
-
-    if (m_shaderCache)
-      m_shaderInfoCache += StringUtils::Format("\n\\h\\hcache: {} objects", pl_cache_objects(m_shaderCache));
-
-    m_shaderInfoTimer.Set(std::chrono::milliseconds(1000));
+    const pl_dispatch_info& pass = m_shaderFreshInfo.info[i];
+    info.shader += StringUtils::Format("\n\\h\\h\\h\\h{} | avg {:.3f}ms peak {:.3f}ms",
+                                              !pass.shader->description ? "?" : pass.shader->description,
+                                              pass.average / 1e6, pass.peak / 1e6);
   }
-  info.shader = m_shaderInfoCache;
 
-  info.render = "Render:";
-  if (m_options)
+  info.shader += StringUtils::Format("\n\\h\\hRedraw:");
+  for (int i = 0; i < m_shaderRedrawInfo.count; ++i)
   {
-    const pl_render_params& params = m_options->params;
-    const char* up = params.upscaler ? params.upscaler->name : "none";
-    const char* down = params.downscaler ? params.downscaler->name : "none";
-    const char* plane = params.plane_upscaler ? params.plane_upscaler->name : "none";
-    const char* tone = (params.color_map_params && params.color_map_params->tone_mapping_function)
-                           ? params.color_map_params->tone_mapping_function->name
-                           : "none";
-    const char* gamut = (params.color_map_params && params.color_map_params->gamut_mapping)
-                            ? params.color_map_params->gamut_mapping->name
-                            : "none";
-    info.render = StringUtils::Format(
-        "Render: up={} down={} plane={}, tonemap={}, gamut={}", up, down, plane, tone, gamut);
-
-    const char* dither = "off";
-    if (params.dither_params)
-    {
-      switch (params.dither_params->method)
-      {
-      case PL_DITHER_BLUE_NOISE:
-        dither = "blue_noise";
-        break;
-      case PL_DITHER_ORDERED_LUT:
-        dither = "ordered_lut";
-        break;
-      case PL_DITHER_ORDERED_FIXED:
-        dither = "ordered_fixed";
-        break;
-      case PL_DITHER_WHITE_NOISE:
-        dither = "white_noise";
-        break;
-      default:
-        dither = "unknown";
-        break;
-      }
-    }
-    info.render += StringUtils::Format(", dither={}/{}bit", dither, m_ditherDepth);
+    const pl_dispatch_info& pass = m_shaderRedrawInfo.info[i];
+    info.shader += StringUtils::Format("\n\\h\\h\\h\\h{} | avg {:.3f}ms peak {:.3f}ms",
+                                              !pass.shader->description ? "?" : pass.shader->description,
+                                              pass.average / 1e6, pass.peak / 1e6);
   }
-  info.render += StringUtils::Format(
-      ", target={}x{}, passthrough={}, tonemapactive={}",
-      m_targetWidth, m_targetHeight,
-      m_passthroughHDR ? "on" : "off", m_toneMap ? "on" : "off");
+
+  if (m_shaderCache)
+    info.shader += StringUtils::Format("\n\\h\\hcache: {} objects", pl_cache_objects(m_shaderCache));
+
+  info.render = "Render: ";
+  info.render += StringUtils::Format("{}x{} ", m_targetWidth, m_targetHeight);
+  if (!m_passthroughHDR)
+    info.render += "SDR ";
+  else
+    info.render += "HDR ";
+  info.render += StringUtils::Format("{}bit", GetOutputBitDepth());
 
   info.render += StringUtils::Format("\nFrames queued: {}",
                                      m_queue ? pl_queue_num_frames(m_queue) : 0);
-
+                    
+  m_shaderInfoTimer.Set(std::chrono::milliseconds(1000));
   return info;
 }
 

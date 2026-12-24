@@ -141,10 +141,8 @@ protected:
 
   struct ShaderPassInfo
   {
-    std::string description;
-    uint64_t last = 0;
-    uint64_t avg = 0;
-    uint64_t peak = 0;
+    pl_dispatch_info info[MAX_SHADER_PASSES] = {};
+    int count = 0;
   };
 
   bool Render(unsigned int flags, int renderBuffer, int renderBuffer2);
@@ -250,12 +248,10 @@ protected:
   bool m_passthroughHDR = false;
   bool m_hdrFboActive{false};
 
-  std::array<ShaderPassInfo, MAX_SHADER_PASSES> m_shaderFreshPasses = {};
-  std::array<ShaderPassInfo, MAX_SHADER_PASSES> m_shaderRedrawPasses = {};
-  int m_shaderFreshCount = 0;
-  int m_shaderRedrawCount = 0;
+  ShaderPassInfo m_shaderFreshInfo = {};
+  ShaderPassInfo m_shaderRedrawInfo = {};
   XbmcThreads::EndTime<> m_shaderInfoTimer;
-  std::string m_shaderInfoCache;
+  DEBUG_INFO_VIDEO m_debugInfo = {};
 
   // Placebo Objects
   pl_opengl m_opengl = NULL;
