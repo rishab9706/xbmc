@@ -168,6 +168,8 @@ bool CGUIDialogVideoInfo::OnMessage(CGUIMessage& message)
       {
         if (OnManageVideoVersions())
           m_hasUpdatedItems = true;
+        // another version may be the default now
+        UpdateRefreshButton();
       }
       else if (iControl == CONTROL_BTN_MANAGE_VIDEO_EXTRAS)
       {
@@ -272,6 +274,23 @@ bool CGUIDialogVideoInfo::OnMessage(CGUIMessage& message)
   return CGUIDialog::OnMessage(message);
 }
 
+void CGUIDialogVideoInfo::UpdateRefreshButton()
+{
+  // @todo add support to refresh movie version information
+  // A version is also listed by its file, and the dialog may have moved on to another item since it
+  // was opened, or a refresh may have made the movie a version of another
+  const CVideoInfoTag* tag{m_movieItem->GetVideoInfoTag()};
+  const bool isVersion{VIDEO::IsVideoAssetFile(*m_movieItem) ||
+                       (tag->GetMediaType() == MEDIA::TYPE::MOVIE && tag->m_iDbId > 0 &&
+                        !tag->IsDefaultVideoVersion())};
+  const bool userCanWrite{CServiceBroker::GetSettingsComponent()
+                              ->GetProfileManager()
+                              ->GetCurrentProfile()
+                              .canWriteDatabases() ||
+                          g_passwordManager.bMasterUser};
+  CONTROL_ENABLE_ON_CONDITION(CONTROL_BTN_REFRESH, m_refreshEnabled && !isVersion && userCanWrite);
+}
+
 void CGUIDialogVideoInfo::OnInitWindow()
 {
   m_bRefresh = false;
@@ -286,7 +305,7 @@ void CGUIDialogVideoInfo::OnInitWindow()
   const bool userCanWrite =
       profileManager->GetCurrentProfile().canWriteDatabases() || g_passwordManager.bMasterUser;
 
-  CONTROL_ENABLE_ON_CONDITION(CONTROL_BTN_REFRESH, m_refreshEnabled && userCanWrite);
+  UpdateRefreshButton();
 
   if (userCanWrite)
     CONTROL_ENABLE_ON_CONDITION(
@@ -1429,11 +1448,17 @@ bool CGUIDialogVideoInfo::DeleteVideoItem(const std::shared_ptr<CFileItem>& item
   {
     std::string strDeletePath = item->GetVideoInfoTag()->GetPath();
 
+    // Asked of the file as well, as the base of a disc in an archive is the folder of the archive
+    const bool canDelete{CUtil::SupportsDeleteAndRename(URIUtils::IsBlurayPath(strDeletePath)
+                                                            ? URIUtils::GetDiscFile(strDeletePath)
+                                                            : strDeletePath)};
+
     if (URIUtils::IsBlurayPath(strDeletePath) || VIDEO::IsDVDFile(*item) || VIDEO::IsBDFile(*item))
       strDeletePath = URIUtils::GetDiscBase(strDeletePath);
 
-    // check if the file/directory can be deleted
-    if (CUtil::SupportsWriteFileOperations(strDeletePath))
+    // check if the file/directory can be deleted, and nothing else in the library plays from it
+    if (canDelete && CUtil::SupportsDeleteAndRename(strDeletePath) &&
+        !VIDEO::LIBRARY::IsPathInUse(strDeletePath))
     {
       // HACK: stacked files need to be treated as folders in order to be deleted
       const auto deleteItem{std::make_shared<CFileItem>(strDeletePath, false)};

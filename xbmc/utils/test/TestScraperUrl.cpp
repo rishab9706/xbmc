@@ -29,3 +29,14 @@ TEST(TestScraperUrl, General)
   EXPECT_EQ(CScraperUrl::UrlType::General, url.m_type);
   EXPECT_EQ(-1, url.m_season);
 }
+
+TEST(TestScraperUrl, EpisodeGuideWithAnotherRoot)
+{
+  CScraperUrl url;
+  EXPECT_FALSE(
+      url.ParseAndAppendUrlsFromEpisodeGuide("<EpisodeGuide><url>http://x</url></EpisodeGuide>"));
+  EXPECT_FALSE(
+      url.ParseAndAppendUrlsFromEpisodeGuide("<episodeguides><url>http://x</url></episodeguides>"));
+  EXPECT_FALSE(url.HasUrls());
+  EXPECT_FALSE(url.HasData());
+}

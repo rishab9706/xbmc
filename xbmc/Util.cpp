@@ -1648,6 +1648,20 @@ bool CUtil::SupportsWriteFileOperations(const std::string& strPath)
   return false;
 }
 
+bool CUtil::SupportsDeleteAndRename(const std::string& path)
+{
+  std::vector<std::string> paths;
+  if (URIUtils::IsStack(path))
+    return CStackDirectory::GetPaths(path, paths) &&
+           std::ranges::all_of(paths, SupportsDeleteAndRename);
+  if (URIUtils::IsMultiPath(path))
+    return CMultiPathDirectory::GetPaths(path, paths) &&
+           std::ranges::any_of(paths, SupportsDeleteAndRename);
+
+  // A blank path would pass for a local one, and be the root folder when deleted
+  return !path.empty() && !CURL(path).HasParentInHostname() && SupportsWriteFileOperations(path);
+}
+
 bool CUtil::SupportsReadFileOperations(const std::string& strPath)
 {
   return !URIUtils::IsVideoDb(strPath);
@@ -1760,6 +1774,7 @@ bool CUtil::Command(const std::vector<std::string>& arrArgs, bool waitExit)
         args[i] = const_cast<char *>(arrArgs[i].c_str());
       execvp(args[0], args);
     }
+    _exit(127);
   }
   else
   {

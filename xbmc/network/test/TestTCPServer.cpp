@@ -285,6 +285,18 @@ protected:
     return ReadReply(client);
   }
 
+  //! \brief Whether a client that receives this request asks for its connection to be closed.
+  //!
+  //! The drop is decided inside the parse loop, so the request is handed to it directly: read
+  //! through the socket, the bytes would also cost the throttled pipeline's seconds of sleep.
+  static bool RequestsCloseOn(const std::string& request)
+  {
+    CTCPServer::CTCPClient client;
+    client.PushBuffer(CTCPServer::ServerInstance.get(), request.data(),
+                      static_cast<int>(request.size()));
+    return client.Closing();
+  }
+
   //! \brief Read everything the server sends until it includes the text, for at most the time
   static bool ReadUntil(SOCKET client, const std::string& text, std::chrono::milliseconds timeout)
   {
@@ -411,6 +423,42 @@ protected:
     return testing::AssertionSuccess();
   }
 
+  //! \brief Feed two fragments to the server-side client as separate reads would,
+  //! returning false if the server has not accepted the connection in time
+  bool PushAsTwoReads(SOCKET client, const std::string& first, const std::string& rest)
+  {
+    sockaddr_in local{};
+    socklen_t localLength = sizeof(local);
+    if (getsockname(client, reinterpret_cast<sockaddr*>(&local), &localLength) != 0)
+      return false;
+
+    CTCPServer::CTCPClient* serverClient = nullptr;
+    for (auto waited = 0ms; waited < 5s && serverClient == nullptr; waited += 10ms)
+    {
+      {
+        std::unique_lock lock(CTCPServer::ServerInstance->m_connectionsCritSection);
+        for (const auto& connection : CTCPServer::ServerInstance->m_connections)
+        {
+          const auto* peer = reinterpret_cast<const sockaddr_in*>(&connection->m_cliaddr);
+          if (peer->sin_port == local.sin_port && peer->sin_addr.s_addr == local.sin_addr.s_addr)
+          {
+            serverClient = connection.get();
+            break;
+          }
+        }
+      }
+      if (serverClient == nullptr)
+        std::this_thread::sleep_for(10ms);
+    }
+    if (serverClient == nullptr)
+      return false;
+
+    CTCPServer* const host = CTCPServer::ServerInstance.get();
+    serverClient->PushBuffer(host, first.data(), static_cast<int>(first.size()));
+    serverClient->PushBuffer(host, rest.data(), static_cast<int>(rest.size()));
+    return true;
+  }
+
   int m_port{0};
   std::vector<SOCKET> m_clients;
   std::unique_ptr<CTestMethods> m_methods;
@@ -472,32 +520,25 @@ TEST_F(TestTCPServer, ALargeValidRequestIsAnswered)
 
 TEST_F(TestTCPServer, AnOversizedRequestIsDropped)
 {
+  // Never closed, so the partial request would be buffered without the cap
+  std::string request = R"({"jsonrpc":"2.0","id":"oversized")";
+  request.append(4 * 1024 * 1024 + 1024, 'x');
+  EXPECT_TRUE(RequestsCloseOn(request)) << "the connection was not dropped";
+}
+
+TEST_F(TestTCPServer, ARequestSplitInsideAStringIsAnswered)
+{
   const SOCKET client = Connect();
   ASSERT_NE(INVALID_SOCKET, client);
 
-  // Never closed, so the partial request would be buffered forever
-  std::string request = R"({"jsonrpc":"2.0","id":"oversized")";
-  request.append(4 * 1024 * 1024 + 1024, 'x');
-  size_t sent = 0;
-  while (sent < request.size())
-  {
-    // The server may close before the rest is sent
-    const int written =
-        send(client, request.data() + sent, static_cast<int>(request.size() - sent), 0);
-    if (written <= 0)
-      break;
-    sent += written;
-  }
+  // The second half opens with a brace that is string content, not structure
+  const std::string first = R"({"jsonrpc":"2.0","id":"X)";
+  const std::string rest = R"(}Y","method":"Test.Record"})";
 
-  // The server drops the connection rather than buffering it without bound
-  fd_set readable;
-  FD_ZERO(&readable);
-  FD_SET(client, &readable);
-  timeval wait{5, 0};
-  ASSERT_EQ(1, select(static_cast<int>(client) + 1, &readable, nullptr, nullptr, &wait))
-      << "the connection was not dropped";
-  char discarded[1];
-  EXPECT_LE(recv(client, discarded, sizeof(discarded), 0), 0) << "the connection was not dropped";
+  ASSERT_TRUE(PushAsTwoReads(client, first, rest)) << "the server did not accept the connection";
+
+  EXPECT_TRUE(ReadUntil(client, "\"OK\"", 5s))
+      << "a request split inside a string was not answered";
 }
 
 TEST_F(TestTCPServer, APeerThatStopsReadingHoldsUpNoAnnouncement)

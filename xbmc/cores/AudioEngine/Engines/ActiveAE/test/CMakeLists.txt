@@ -1,7 +1,9 @@
 set(SOURCES TestActiveAEBuffer.cpp
             TestActiveAEEngineStats.cpp
             TestActiveAEFilter.cpp
+            TestActiveAESink.cpp
             TestActiveAEResampleFFMPEG.cpp
+            TestActiveAESound.cpp
             TestActiveAEStream.cpp
             TestActiveAESync.cpp)
 

@@ -660,14 +660,14 @@ std::string GetResumeString(int64_t startOffset, unsigned int partNumber)
   return resumeString;
 }
 
-bool ChooseDiscPlaylist(CFileItem& item)
+bool ChooseDiscPlaylist(CFileItem& item, bool offerMenu)
 {
   item.SetProperty(ITEM::PROPERTY::FORCE_PLAYLIST_SELECTION, true);
 
   CFileItemList items;
   const bool chosen{XFILE::CDiscDirectoryHelper::GetOrShowPlaylistSelection(
                         item, items, XFILE::MenuDecision::SHOW_SIMPLE_MENU,
-                        /* forPlayback */ false) &&
+                        /* forPlayback */ offerMenu) &&
                     !items.IsEmpty()};
   if (chosen)
     item = *items[0];
@@ -714,7 +714,11 @@ void MakeVideoSettingsDefault(const std::function<void(CVideoSettings&)>& forget
   const auto appPlayer{CServiceBroker::GetAppComponents().GetComponent<CApplicationPlayer>()};
   CVideoSettings& defaults{CMediaSettings::GetInstance().GetDefaultVideoSettings()};
   defaults = appPlayer->GetVideoSettings();
-  forget(defaults);
+  defaults.m_isDefaultVideoSettings = true;
+  defaults.m_AudioStream = -1;
+  defaults.m_SubtitleStream = -1;
+  if (forget)
+    forget(defaults);
   CServiceBroker::GetSettingsComponent()->GetSettings()->Save();
 }
 

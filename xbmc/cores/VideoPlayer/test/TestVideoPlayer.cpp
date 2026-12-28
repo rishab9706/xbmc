@@ -17,20 +17,31 @@
 #include "cores/VideoPlayer/DVDOverlayContainer.h"
 #include "cores/VideoPlayer/Interface/InputStreamConstants.h"
 #include "cores/VideoPlayer/VideoPlayer.h"
+#include "filesystem/File.h"
+#include "interfaces/AnnouncementEvents.h"
+#include "interfaces/AnnouncementManager.h"
 #include "jobs/JobManager.h"
+#include "language/LanguageTag.h"
 #include "messaging/ApplicationMessenger.h"
 #include "settings/AdvancedSettings.h"
 #include "settings/Settings.h"
 #include "settings/SettingsComponent.h"
+#include "test/TestAnnouncements.h"
+#include "test/TestUtils.h"
 #include "threads/Event.h"
 #include "utils/ItemProperties.h"
 #include "utils/URIUtils.h"
+#include "utils/Variant.h"
 
+#include <cmath>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
+#include <variant>
 
 #include <gtest/gtest.h>
 
@@ -79,6 +90,38 @@ public:
   bool InvokeEvaluateIsStreaming() const { return EvaluateIsStreaming(); }
   void InvokeUpdatePlayState() { UpdatePlayState(0); }
 
+  bool ReadEdits(const CFileItem& item) { return m_Edl.ReadEditDecisionLists(item, 0, 0ms); }
+
+  /*!
+   * \brief Checks for an edit to skip while both streams play
+   * \param timeInFile where playback is, cuts included
+   * \param sinceUpdate how long ago the state was updated
+   * \return where the player is told to seek to, if an edit is skipped
+   */
+  std::optional<std::chrono::milliseconds> InvokeCheckAutoSceneSkip(
+      std::chrono::milliseconds timeInFile, std::chrono::milliseconds sinceUpdate)
+  {
+    for (CCurrentStream* stream : {&m_CurrentAudio, &m_CurrentVideo})
+    {
+      stream->id = 0;
+      stream->inited = true;
+      stream->syncState = IDVDStreamPlayer::SYNC_INSYNC;
+    }
+    m_messenger.Init();
+    m_Edl.ResetLastEditTime();
+    m_clock.Discontinuity(DVD_MSEC_TO_TIME((timeInFile - sinceUpdate).count()));
+    UpdatePlayState(0);
+    m_clock.Discontinuity(DVD_MSEC_TO_TIME(timeInFile.count()));
+    CheckAutoSceneSkip();
+
+    std::shared_ptr<CDVDMsg> msg;
+    if (m_messenger.Get(msg, 0ms) != MSGQ_OK || !msg->IsType(CDVDMsg::PLAYER_SEEK))
+      return std::nullopt;
+    const double time{std::static_pointer_cast<CDVDMsgPlayerSeek>(msg)->GetTime()};
+    EXPECT_EQ(MSGQ_TIMEOUT, m_messenger.Get(msg, 0ms)) << "more than one message";
+    return std::chrono::milliseconds{std::lround(time)};
+  }
+
   static CVideoPlayer::SpeedChangeNotifications InvokeGetSpeedChangeNotifications(int previousSpeed,
                                                                                   int newSpeed,
                                                                                   bool isTempo)
@@ -88,6 +131,18 @@ public:
 
   void SetCurrentVideoId(int id) { m_CurrentVideo.id = id; }
   void SetCurrentAudioId(int id) { m_CurrentAudio.id = id; }
+
+  void AddStream(StreamType type, StreamFlags flags)
+  {
+    SelectionStream stream;
+    stream.type = type;
+    stream.id = m_SelectionStreams.CountType(type);
+    stream.source = STREAM_SOURCE_DEMUX;
+    stream.language = KODI::LANGUAGE::CLanguageTag::Parse("en");
+    stream.flags = flags;
+    m_SelectionStreams.Update(stream);
+    UpdateContent();
+  }
 
   void AddSubtitleStream(int typeIndex, int id, int source)
   {
@@ -641,6 +696,43 @@ private:
 };
 } // namespace
 
+TEST_F(TestVideoPlayer, EditsAreSkippedBetweenUpdatesOfTheState)
+{
+  XFILE::CFile* edits{XBMC_CREATETEMPFILE(".edl")};
+  ASSERT_NE(nullptr, edits);
+  const std::string path{XBMC_TEMPFILEPATH(edits)};
+  // A cut, and a commercial break right after it
+  constexpr std::string_view lines{"10 30 0\n30.04 90 3\n"};
+  edits->Write(lines.data(), lines.size());
+  edits->Close();
+
+  // Commercial breaks are kept as they are in the file
+  const auto advancedSettings = CServiceBroker::GetSettingsComponent()->GetAdvancedSettings();
+  const int autowait{std::exchange(advancedSettings->m_iEdlCommBreakAutowait, 0)};
+  const int autowind{std::exchange(advancedSettings->m_iEdlCommBreakAutowind, 0)};
+  const bool merge{std::exchange(advancedSettings->m_bEdlMergeShortCommBreaks, false)};
+
+  CTestPlayerCallback playercallback;
+  CTestVideoPlayer player(playercallback);
+  player.SetDemuxer(std::make_unique<CTestDemux>());
+  const bool found{player.ReadEdits(CFileItem{URIUtils::ReplaceExtension(path, ".mkv"), false})};
+  EXPECT_TRUE(XBMC_DELETETEMPFILE(edits));
+  advancedSettings->m_iEdlCommBreakAutowait = autowait;
+  advancedSettings->m_iEdlCommBreakAutowind = autowind;
+  advancedSettings->m_bEdlMergeShortCommBreaks = merge;
+  ASSERT_TRUE(found);
+
+  EXPECT_EQ(std::nullopt, player.InvokeCheckAutoSceneSkip(5s, 100ms));
+  // The state is from before the cut
+  EXPECT_EQ(30s, player.InvokeCheckAutoSceneSkip(10050ms, 100ms));
+  // The state is from inside the cut, where the time without the cuts stands still
+  EXPECT_EQ(30s, player.InvokeCheckAutoSceneSkip(20s, 0ms));
+  EXPECT_EQ(30s, player.InvokeCheckAutoSceneSkip(20s, 100ms));
+  // The state is from the end of the cut, which has the same time without the cuts as its start
+  EXPECT_EQ(90s, player.InvokeCheckAutoSceneSkip(30010ms, 10ms));
+  EXPECT_EQ(std::nullopt, player.InvokeCheckAutoSceneSkip(100s, 100ms));
+}
+
 TEST_F(TestVideoPlayer, IsStreamingLocalFileReturnsFalse)
 {
   CTestPlayerCallback playercallback;
@@ -1052,4 +1144,76 @@ TEST(TestSelectionStreams, MatchesOnlyTheStreamsOfTheSource)
   selection.m_Streams = {CaptionSelection(0), fileSubtitle};
   CDemuxStreamSubtitle cc1{CaptionStream(1)};
   EXPECT_FALSE(selection.Matches(StreamType::SUBTITLE, STREAM_SOURCE_VIDEOMUX, {&cc1}));
+}
+
+namespace
+{
+class CPlayerPropertiesAnnouncements : public ANNOUNCEMENT::CAnnouncementManager
+{
+public:
+  std::optional<ANNOUNCEMENT::EVENT::PLAYER::PropertiesChanged> LastPropertiesChanged() const
+  {
+    std::optional<ANNOUNCEMENT::EVENT::PLAYER::PropertiesChanged> result;
+    for (const ANNOUNCEMENT::Announcement& announcement : m_announcementQueue)
+    {
+      if (const auto* player{std::get_if<ANNOUNCEMENT::PlayerEvent>(&announcement)})
+      {
+        if (const auto* changed{
+                std::get_if<ANNOUNCEMENT::EVENT::PLAYER::PropertiesChanged>(player)})
+          result = *changed;
+      }
+    }
+    return result;
+  }
+};
+} // namespace
+
+TEST_F(TestVideoPlayer, AnnouncedSubtitleUsesHearingImpairedFlag)
+{
+  auto announcements{std::make_shared<CPlayerPropertiesAnnouncements>()};
+  CScopedAnnouncementManager scoped{announcements};
+  CTestPlayerCallback callback;
+
+  {
+    CTestVideoPlayer player{callback};
+    player.AddStream(StreamType::SUBTITLE, StreamFlags::FLAG_HEARING_IMPAIRED);
+    player.SetSubtitle(0);
+    const auto changed{announcements->LastPropertiesChanged()};
+    ASSERT_TRUE(changed && changed->currentSubtitle);
+    EXPECT_TRUE((*changed->currentSubtitle)["isimpaired"].asBoolean());
+  }
+
+  {
+    CTestVideoPlayer player{callback};
+    player.AddStream(StreamType::SUBTITLE, StreamFlags::FLAG_VISUAL_IMPAIRED);
+    player.SetSubtitle(0);
+    const auto changed{announcements->LastPropertiesChanged()};
+    ASSERT_TRUE(changed && changed->currentSubtitle);
+    EXPECT_FALSE((*changed->currentSubtitle)["isimpaired"].asBoolean());
+  }
+}
+
+TEST_F(TestVideoPlayer, AnnouncedAudioUsesVisualImpairedFlag)
+{
+  auto announcements{std::make_shared<CPlayerPropertiesAnnouncements>()};
+  CScopedAnnouncementManager scoped{announcements};
+  CTestPlayerCallback callback;
+
+  {
+    CTestVideoPlayer player{callback};
+    player.AddStream(StreamType::AUDIO, StreamFlags::FLAG_VISUAL_IMPAIRED);
+    player.SetAudioStream(0);
+    const auto changed{announcements->LastPropertiesChanged()};
+    ASSERT_TRUE(changed && changed->currentAudioStream);
+    EXPECT_TRUE((*changed->currentAudioStream)["isimpaired"].asBoolean());
+  }
+
+  {
+    CTestVideoPlayer player{callback};
+    player.AddStream(StreamType::AUDIO, StreamFlags::FLAG_HEARING_IMPAIRED);
+    player.SetAudioStream(0);
+    const auto changed{announcements->LastPropertiesChanged()};
+    ASSERT_TRUE(changed && changed->currentAudioStream);
+    EXPECT_FALSE((*changed->currentAudioStream)["isimpaired"].asBoolean());
+  }
 }

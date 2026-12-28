@@ -12,17 +12,29 @@
 #include "ServiceBroker.h"
 #include "URL.h"
 #include "Util.h"
+#include "application/ApplicationComponents.h"
+#include "application/ApplicationPlayer.h"
+#include "application/ApplicationPlayerCallback.h"
+#include "cores/IPlayerCallback.h"
+#include "cores/VideoSettings.h"
+#include "cores/playercorefactory/PlayerCoreFactory.h"
+#include "dialogs/GUIDialogYesNo.h"
 #include "filesystem/Directory.h"
 #include "filesystem/File.h"
 #include "filesystem/SpecialProtocol.h"
 #include "guilib/GUIComponent.h"
 #include "guilib/GUIWindowManager.h"
+#include "guilib/test/TestGUIStubs.h"
 #include "interfaces/AnnouncementManager.h"
+#include "jobs/JobManager.h"
 #include "media/MediaType.h"
+#include "messaging/ApplicationMessenger.h"
 #include "platform/Filesystem.h"
 #include "settings/AdvancedSettings.h"
+#include "settings/MediaSettings.h"
 #include "settings/SettingsComponent.h"
 #include "test/TestUtils.h"
+#include "threads/Event.h"
 #include "utils/Artwork.h"
 #include "utils/ItemProperties.h"
 #include "utils/SaveFileStateJob.h"
@@ -33,12 +45,16 @@
 #include "video/VideoInfoTag.h"
 #include "video/VideoUtils.h"
 #include "video/dialogs/GUIDialogVideoManagerExtras.h"
+#include "video/guilib/VideoGUIUtils.h"
 
 #include <array>
+#include <chrono>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -754,9 +770,14 @@ protected:
 
   //! Picks playlist 1 for the item as listed, and saves its state when playback of it stops at
   //! \p seconds, or finishes if that is negative, as CApplicationPlayerCallback passes them
-  void PlayMainTitle(VideoDbContentType type, int id, double seconds = 664.0)
+  void PlayMainTitle(VideoDbContentType type,
+                     int id,
+                     double seconds = 664.0,
+                     const CStreamDetails& details = {})
   {
     CFileItem item{Listed(type, id)};
+    if (details.HasItems())
+      item.GetVideoInfoTag()->m_streamDetails = details;
     const std::string listed{item.GetDynPath()};
     PickPlaylist(item, Playlist());
     EXPECT_TRUE(VIDEO::UTILS::FlagMainTitleToSave(item, listed));
@@ -889,6 +910,119 @@ TEST_F(TestDiscMainTitleSave, AnEpisodeMovesToItsPlaylistLeavingTheOtherOnTheIma
 
 namespace
 {
+CStreamDetails MakeStreamDetails(CStreamDetail::Source source, const std::string& codec = "h264")
+{
+  auto* video{new CStreamDetailVideo()};
+  video->m_strCodec = codec;
+  video->m_iWidth = 1920;
+  video->m_iHeight = 1080;
+  video->m_iDuration = 7461;
+  CStreamDetails details;
+  details.AddStream(video);
+  details.SetSources(source);
+  return details;
+}
+} // namespace
+
+TEST_F(TestDiscMainTitleSave, AnEpisodeKeepsItsStreamDetailsOnItsPlaylist)
+{
+  // The image's file is deleted with its details when the episode moves, so they have to be written
+  // to the playlist though they are the same
+  CVideoInfoTag show;
+  show.m_strTitle = "Show";
+  show.m_strPath = URIUtils::GetDirectory(m_image);
+  m_idShow =
+      m_db.SetDetailsForTvShow({show.m_strPath}, show, ART::Artwork{}, ART::SeasonsArtwork{});
+  ASSERT_GT(m_idShow, 0);
+  CVideoInfoTag tag;
+  tag.m_strTitle = "Episode";
+  tag.m_strFileNameAndPath = m_image;
+  tag.m_strPath = show.m_strPath;
+  tag.m_iSeason = 1;
+  tag.m_iEpisode = 1;
+  const int idEpisode{m_db.SetDetailsForEpisode(tag, ART::Artwork{}, m_idShow)};
+  ASSERT_GT(idEpisode, 0);
+  const CStreamDetails details{MakeStreamDetails(CStreamDetail::NFO)};
+  ASSERT_TRUE(m_db.SetStreamDetailsForFile(details, m_image));
+
+  PlayMainTitle(VideoDbContentType::EPISODES, idEpisode, 664.0, details);
+
+  CFileItem relisted{Listed(VideoDbContentType::EPISODES, idEpisode)};
+  EXPECT_EQ(Playlist(), relisted.GetVideoInfoTag()->m_strFileNameAndPath);
+  EXPECT_TRUE(m_db.GetStreamDetails(relisted));
+  EXPECT_EQ("h264", relisted.GetVideoInfoTag()->m_streamDetails.GetVideoCodec());
+}
+
+TEST_F(TestDiscMainTitleSave, APlaylistKeepsItsStreamDetailsWhenAMovieMovesToIt)
+{
+  // Those of the movie are from an nfo for the image
+  ASSERT_GT(AddMovie(), 0);
+  const CStreamDetails details{MakeStreamDetails(CStreamDetail::NFO)};
+  ASSERT_TRUE(m_db.SetStreamDetailsForFile(details, m_image));
+  ASSERT_TRUE(
+      m_db.SetStreamDetailsForFile(MakeStreamDetails(CStreamDetail::MEDIA, "hevc"), Playlist()));
+
+  PlayMainTitle(VideoDbContentType::MOVIES, m_idMovie, 664.0, details);
+
+  CFileItem relisted{Listed(VideoDbContentType::MOVIES, m_idMovie)};
+  EXPECT_EQ(Playlist(), relisted.GetVideoInfoTag()->m_strFileNameAndPath);
+  EXPECT_TRUE(m_db.GetStreamDetails(relisted));
+  EXPECT_EQ("hevc", relisted.GetVideoInfoTag()->m_streamDetails.GetVideoCodec());
+}
+
+TEST_F(TestDiscMainTitleSave, AStackOfDiscsGetsTheDetailsOfItsNextDiscToo)
+{
+  // Once the first disc is played the stack has its playlist and running time. Playing the second
+  // moves the movie to a stack with both playlists.
+  const std::string other{URIUtils::ReplaceExtension(m_image, "2.iso")};
+  const auto stackOf{[](const std::string& first, const std::string& second)
+                     { return "stack://" + first + " , " + second; }};
+  const std::string before{stackOf(Playlist(), other)};
+  const std::string after{stackOf(Playlist(), URIUtils::GetBlurayPlaylistPath(other, 1))};
+  CVideoInfoTag tag;
+  tag.m_strTitle = "Film";
+  tag.m_strFileNameAndPath = before;
+  tag.m_strPath = URIUtils::GetDirectory(m_image);
+  m_idMovie = m_db.SetDetailsForMovie(tag, ART::Artwork{});
+  ASSERT_GT(m_idMovie, 0);
+  CStreamDetails details{MakeStreamDetails(CStreamDetail::MEDIA)};
+  ASSERT_TRUE(m_db.SetStreamDetailsForFile(details, before));
+
+  // As CApplicationPlayerCallback passes it
+  CFileItem item{before, false};
+  *item.GetVideoInfoTag() = *Listed(VideoDbContentType::MOVIES, m_idMovie).GetVideoInfoTag();
+  item.SetDynPath(after);
+  item.SetProperty(ITEM::PROPERTY::NEW_STACK_PATH, true);
+  details.SetAllVideoDurations(9000);
+  item.GetVideoInfoTag()->m_streamDetails = details;
+  CBookmark bookmark;
+  bookmark.timeInSeconds = 8000.0;
+  bookmark.totalTimeInSeconds = 9000.0;
+  CSaveFileState::DoWork(item, bookmark, false);
+
+  CFileItem relisted{Listed(VideoDbContentType::MOVIES, m_idMovie)};
+  EXPECT_EQ(after, relisted.GetVideoInfoTag()->m_strFileNameAndPath);
+  EXPECT_TRUE(m_db.GetStreamDetails(relisted));
+  EXPECT_EQ(9000, relisted.GetVideoInfoTag()->m_streamDetails.GetVideoDuration());
+}
+
+TEST(TestVideoUtils, DropStreamDetailsForDiscMenu)
+{
+  // Only an nfo's are kept. Those from before their source was stored could be a playlist's.
+  using enum CStreamDetail::Source;
+  for (const auto& [source, isKept] :
+       {std::pair{MEDIA, false}, std::pair{NFO, true}, std::pair{LEGACY, false}})
+  {
+    SCOPED_TRACE(static_cast<int>(source));
+    CFileItem item{"/movies/Film (2015)/Film.iso", false};
+    item.GetVideoInfoTag()->m_streamDetails = MakeStreamDetails(source);
+    VIDEO::UTILS::DropStreamDetailsForDiscMenu(item);
+    EXPECT_EQ(isKept, item.GetVideoInfoTag()->HasStreamDetails());
+  }
+}
+
+namespace
+{
 std::shared_ptr<CFileItem> UpdatedItem(const std::string& path,
                                        MEDIA::TYPE type,
                                        int oldDbId,
@@ -980,4 +1114,127 @@ TEST_F(TestDiscInDriveSave, ADvdKeepsCountingItsPlaysOnTheDrivesFile)
   CBookmark resumePoint;
   ASSERT_TRUE(m_db.GetResumeBookMark(m_discId, resumePoint));
   EXPECT_EQ(100.0, resumePoint.timeInSeconds);
+}
+
+namespace
+{
+class CConfirmYesDialog : public CGUIDialogYesNo
+{
+protected:
+  void Open_Internal(bool bProcessRenderLoop, const std::string& param) override
+  {
+    m_bConfirmed = true;
+  }
+};
+
+class CMakeDefaultPlaybackCallback : public IPlayerCallback
+{
+public:
+  void OnPlayBackEnded() override { m_done.Set(); }
+  void OnPlayBackStarted(const CFileItem& file) override {}
+  void OnPlayBackStopped() override { m_done.Set(); }
+  void OnPlayBackError() override { m_done.Set(); }
+  void OnQueueNextItem() override {}
+  void RequestVideoSettings(const CFileItem& fileItem) override
+  {
+    m_application.RequestVideoSettings(fileItem);
+  }
+
+  bool WaitUntilDone() { return m_done.Wait(std::chrono::seconds{20}); }
+
+private:
+  CApplicationPlayerCallback m_application;
+  CEvent m_done;
+};
+} // namespace
+
+class TestMakeVideoSettingsDefault : public testing::Test
+{
+protected:
+  void SetUp() override
+  {
+    m_previousDefaults = CMediaSettings::GetInstance().GetDefaultVideoSettings();
+    m_hadGuiSettings = XFILE::CFile::Exists(GUI_SETTINGS, false);
+
+    CServiceBroker::RegisterJobManager(std::make_shared<CJobManager>());
+    CServiceBroker::GetAppMessenger()->SetProcessThread(std::this_thread::get_id());
+
+    m_previousWinSystem = CServiceBroker::GetWinSystem();
+    CServiceBroker::RegisterWinSystem(&m_winSystem);
+    m_gui = std::make_unique<GUILIB::TEST::CTestGUIComponent>(
+        GUILIB::TEST::CTestGUIComponent::InfoManager::WITH);
+    ASSERT_TRUE(m_gui->GetWindowManager().Add(new CConfirmYesDialog));
+
+    if (!CServiceBroker::GetDatabaseManager().CanOpen("MyVideos"))
+    {
+      ASSERT_TRUE(CServiceBroker::GetDatabaseManager().Initialize());
+    }
+    ASSERT_TRUE(m_db.Open());
+  }
+
+  void TearDown() override
+  {
+    CServiceBroker::GetAppComponents().GetComponent<CApplicationPlayer>()->ClosePlayer();
+
+    if (m_db.IsOpen())
+    {
+      m_db.EraseVideoSettings(m_item);
+      if (const int idFile{m_db.GetFileId(m_item)}; idFile > 0)
+        m_db.DeleteFile(idFile);
+      m_db.Close();
+    }
+
+    CMediaSettings::GetInstance().GetDefaultVideoSettings() = m_previousDefaults;
+    if (!m_hadGuiSettings)
+      XFILE::CFile::Delete(GUI_SETTINGS);
+
+    m_gui.reset();
+    if (m_previousWinSystem)
+      CServiceBroker::RegisterWinSystem(m_previousWinSystem);
+    else
+      CServiceBroker::UnregisterWinSystem();
+
+    CServiceBroker::GetAppMessenger()->SetProcessThread({});
+    CServiceBroker::GetJobManager()->CancelJobs();
+    CServiceBroker::UnregisterJobManager();
+  }
+
+  static constexpr const char* GUI_SETTINGS{"special://masterprofile/guisettings.xml"};
+  CVideoDatabase m_db;
+  const CFileItem m_item{
+      CSpecialProtocol::TranslatePath("special://temp/TestMakeVideoSettingsDefault/movie.mkv"),
+      false};
+  CMakeDefaultPlaybackCallback m_callback;
+
+private:
+  CVideoSettings m_previousDefaults;
+  bool m_hadGuiSettings{false};
+  GUILIB::TEST::CTestWinSystem m_winSystem;
+  CWinSystemBase* m_previousWinSystem{nullptr};
+  std::unique_ptr<GUILIB::TEST::CTestGUIComponent> m_gui;
+};
+
+TEST_F(TestMakeVideoSettingsDefault, KeepsDefaultFlagWhenCopyingPerVideoSettings)
+{
+  CVideoSettings stored;
+  stored.m_Brightness = 60.0f;
+  stored.m_AudioStream = 2;
+  stored.m_SubtitleStream = 3;
+  m_db.SetVideoSettings(m_item, stored);
+
+  CPlayerCoreFactory factory{*CServiceBroker::GetSettingsComponent()->GetProfileManager()};
+  factory.OnSettingsLoaded();
+
+  const auto appPlayer{CServiceBroker::GetAppComponents().GetComponent<CApplicationPlayer>()};
+  ASSERT_TRUE(appPlayer->OpenFile(m_item, CPlayerOptions{}, factory, "VideoPlayer", m_callback));
+  ASSERT_TRUE(m_callback.WaitUntilDone());
+  ASSERT_EQ(std::optional<bool>{false}, appPlayer->GetVideoSettings().m_isDefaultVideoSettings);
+
+  VIDEO::UTILS::MakeVideoSettingsDefault();
+
+  const CVideoSettings& defaults{CMediaSettings::GetInstance().GetDefaultVideoSettings()};
+  EXPECT_FLOAT_EQ(60.0f, defaults.m_Brightness);
+  EXPECT_EQ(std::optional<bool>{true}, defaults.m_isDefaultVideoSettings);
+  EXPECT_EQ(-1, defaults.m_AudioStream);
+  EXPECT_EQ(-1, defaults.m_SubtitleStream);
 }

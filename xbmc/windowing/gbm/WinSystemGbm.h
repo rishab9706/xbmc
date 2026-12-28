@@ -93,12 +93,22 @@ public:
     m_videoLayerBridge = std::move(bridge);
   };
 
+  float GetDisplayLatency() override;
+  float GetFrameLatencyAdjustment() override;
+
   CGBMUtils::CGBMDevice& GetGBMDevice() const { return m_GBM->GetDevice(); }
   std::shared_ptr<CDRMUtils> GetDrm() const { return m_DRM; }
 
   std::vector<std::string> GetConnectedOutputs() override;
 
 protected:
+  /*!
+   * \brief Tear down a video layer bridge nobody holds any more without waiting for FlipPage:
+   * queue the video plane off and give the planes back to the gui. The bridge is freed after
+   * the next commit.
+   */
+  void ReleaseUnheldVideoLayerBridge();
+
   void OnLostDevice();
   void OnResetDisplay();
 
@@ -107,6 +117,7 @@ protected:
   std::shared_ptr<CDRMUtils> m_DRM;
   std::unique_ptr<CGBMUtils> m_GBM;
   std::shared_ptr<CVideoLayerBridge> m_videoLayerBridge;
+  std::shared_ptr<CVideoLayerBridge> m_releasedVideoLayerBridge;
 
   CCriticalSection m_resourceSection;
   std::vector<IDispResource*> m_resources;
@@ -126,6 +137,7 @@ private:
 
   void ApplyBroadcastRange(bool retry = false);
   void RetryBroadcastRange();
+  void ReturnPlanesToGui();
 
   ColorRange GetColorRange() const;
 

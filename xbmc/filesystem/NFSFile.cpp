@@ -23,12 +23,14 @@
 #include "utils/log.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <cstring>
 #include <inttypes.h>
 #include <mutex>
 #include <random>
+#include <utility>
 
 #include <nfsc/libnfs-raw-mount.h>
 #include <nfsc/libnfs.h>
@@ -62,6 +64,7 @@ namespace
 
 constexpr auto CONTEXT_TIMEOUT = 60s; // 2/3 parts of lease_time
 constexpr auto KEEP_ALIVE_TIMEOUT = 45s; // half of lease_time
+constexpr auto KEEP_ALIVE_RETRY_TIME = 10s; // after a read or keep alive that failed
 // close fast unused contexts when no active connections, and an export's extra contexts
 constexpr auto IDLE_TIMEOUT = 30s;
 constexpr int KEEP_ALIVE_READ_TIMEOUT_MS = 1000;
@@ -73,7 +76,9 @@ constexpr auto SETTING_NFS_CHUNKSIZE = "nfs.chunksize";
 // Read-ahead for a reader of whole chunks, so that a link's round trip isn't paid for every chunk:
 // at least two reads, and more while they add up to less than this.
 constexpr uint64_t READ_AHEAD_BYTES = 512 * 1024;
+constexpr size_t MIN_READ_AHEAD_SIZE = 4096;
 constexpr int POLL_TIMEOUT_MS = 100;
+constexpr auto DISCARD_TIMEOUT = 1s; // for reads in flight that are no longer wanted
 
 // libnfs names a context's NFSv4 client after the process ID and the second it was created in.
 // The server treats a second context with the same name as that client rebooting and discards
@@ -106,13 +111,14 @@ struct nfs_context* InitNfsContext()
   return context;
 }
 
-// Whether a call's result means the server has dropped the context's NFSv4 client, as when its
-// lease expired. libnfs up to 6.0.2 looks NFSv4 errors up in its NFSv3 table, so NFS4ERR_EXPIRED
-// and the other NFSv4-only errors come back as -ERANGE, and NFS4ERR_DELAY as -EAGAIN; later
-// versions return NFS4ERR_EXPIRED as -EAGAIN. Any other error in those groups costs one retry.
+// Whether a call's result can mean that the server has dropped the context's NFSv4 client, as when
+// its lease expired or the server restarted. libnfs up to 6.0.2 looks NFSv4 errors up in its NFSv3
+// table, so NFS4ERR_EXPIRED and the other NFSv4-only errors come back as -ERANGE, and NFS4ERR_DELAY
+// as -EAGAIN; later versions return NFS4ERR_EXPIRED as -EAGAIN, and NFS4ERR_STALE_CLIENTID as -EIO.
+// Any other error in those groups costs one retry.
 bool ClientDropped(const CNfsContext& context, int ret)
 {
-  return context.GetNfsVersion() == 4 && (ret == -ERANGE || ret == -EAGAIN);
+  return context.GetNfsVersion() == 4 && (ret == -ERANGE || ret == -EAGAIN || ret == -EIO);
 }
 
 // Serialises NFSv4 creates. libnfs makes their verifiers from an unguarded static, and two creates
@@ -139,12 +145,17 @@ void ToStat64(const nfs_stat_64& nfsStat, struct __stat64* buffer)
 }
 
 // Services the context until done() holds, as libnfs does while it waits in its blocking calls.
-// Returns false if the connection failed.
+// Returns false if the connection failed, or at the deadline.
 template<typename Predicate>
-bool ServiceUntil(struct nfs_context* nfs, Predicate done)
+bool ServiceUntil(struct nfs_context* nfs,
+                  Predicate done,
+                  std::optional<std::chrono::steady_clock::time_point> deadline = {})
 {
   while (!done())
   {
+    if (deadline && std::chrono::steady_clock::now() >= *deadline)
+      return false;
+
     pollfd pfd{};
     pfd.fd = static_cast<decltype(pfd.fd)>(nfs_get_fd(nfs));
     pfd.events = static_cast<short>(nfs_which_events(nfs));
@@ -158,16 +169,60 @@ bool ServiceUntil(struct nfs_context* nfs, Predicate done)
   }
   return true;
 }
+
+#ifdef LIBNFS_API_V2
+// libnfs 6.0 and later send an unanswered call again without end, whatever the timeout. So a call
+// that may only hold the context for a while is left to libnfs after that, and its callback deletes
+// it.
+struct LimitedCall
+{
+  std::array<char, 32> buffer;
+  int result = 0;
+  bool done = false;
+  bool abandoned = false;
+};
+
+void OnLimitedCall(int err, struct nfs_context* /* nfs */, void* /* data */, void* privateData)
+{
+  auto* call = static_cast<LimitedCall*>(privateData);
+  if (call->abandoned)
+  {
+    delete call;
+    return;
+  }
+  call->result = err;
+  call->done = true;
+}
+
+// Makes the call that start() sends, returns its result or -ETIMEDOUT.
+template<typename Start>
+int CallWithLimit(struct nfs_context* nfs, std::chrono::milliseconds limit, Start start)
+{
+  auto call = std::make_unique<LimitedCall>();
+  if (start(call.get()) != 0)
+    return -EIO;
+
+  ServiceUntil(nfs, [&call] { return call->done; }, std::chrono::steady_clock::now() + limit);
+  if (call->done)
+    return call->result;
+
+  call->abandoned = true;
+  call.release();
+  return -ETIMEDOUT;
+}
+#endif
 } // unnamed namespace
 
 struct CNFSFile::ReadAheadSlot
 {
   uint64_t offset = 0;
   std::vector<char> buffer; // sized to the read
+  std::chrono::steady_clock::time_point sent;
   ssize_t result = 0; // bytes read, or a negative errno
   size_t consumed = 0;
   bool done = false;
-  bool abandoned = false; // libnfs still owns it, and its callback deletes it
+  // set once libnfs owns it: its callback takes it off this count and deletes it
+  std::shared_ptr<unsigned int> leftToLibnfs;
 };
 
 class CNfsConnection::CMaintenanceJob : public CJob
@@ -198,8 +253,9 @@ public:
       // handles closed since CheckIfIdle() are no longer in the list
       for (struct nfsfh* pFileHandle : context->GetDueKeepAlives(std::chrono::steady_clock::now()))
       {
-        keepAlive(*context, pFileHandle);
-        context->resetKeepAlive(pFileHandle);
+        const bool answered = keepAlive(*context, pFileHandle);
+        const auto now = std::chrono::steady_clock::now();
+        context->resetKeepAlive(pFileHandle, answered ? std::optional{now} : std::nullopt, now);
       }
     }
     m_released.clear();
@@ -351,7 +407,8 @@ CNfsContext::CNfsContext(std::string key,
     m_resolvedHostName(std::move(resolvedHostName)),
     m_exportPath(std::move(exportPath)),
     m_pNfsContext(pNfsContext),
-    m_lastUsed(std::chrono::steady_clock::now())
+    m_lastUsed(std::chrono::steady_clock::now()),
+    m_lastRead(m_lastUsed)
 {
 }
 
@@ -359,6 +416,11 @@ CNfsContext::~CNfsContext()
 {
   if (m_pNfsContext)
     nfs_destroy_context(m_pNfsContext);
+}
+
+bool CNfsContext::Reconnect()
+{
+  return (nfs_which_events(m_pNfsContext) & POLLIN) && nfs_service(m_pNfsContext, -1) == 0;
 }
 
 void CNfsContext::Touch(std::chrono::time_point<std::chrono::steady_clock> now)
@@ -413,16 +475,16 @@ void CNfsContextLease::Reset()
 
 CNfsContextLease CNfsContextPool::Checkout(const std::string& key,
                                            unsigned int maxContexts,
-                                           const Factory& create)
+                                           const Factory& create,
+                                           TimePoint now)
 {
   std::vector<std::shared_ptr<CNfsContext>> expired; // destroyed after m_lock is released
   std::unique_lock lock(m_lock);
 
-  const auto now = std::chrono::steady_clock::now();
   auto& contexts = m_contexts[key];
   for (auto it = contexts.begin(); it != contexts.end();)
   {
-    if ((*it)->m_users == 0 && (*it)->IsExpired(now, CONTEXT_TIMEOUT))
+    if ((*it)->m_users == 0 && (*it)->IsStale(now))
     {
       CLog::Log(LOGDEBUG, "NFS: Old context timed out - destroying it");
       expired.push_back(std::move(*it));
@@ -570,6 +632,12 @@ std::vector<std::shared_ptr<CNfsContext>> CNfsContextPool::GetKeepAlivesDue(Time
   return due;
 }
 
+bool CNfsContext::IsStale(std::chrono::time_point<std::chrono::steady_clock> now) const
+{
+  std::unique_lock lock(m_stateLock);
+  return now - m_lastRead > CONTEXT_TIMEOUT;
+}
+
 std::vector<struct nfsfh*> CNfsContext::GetDueKeepAlives(
     std::chrono::time_point<std::chrono::steady_clock> now) const
 {
@@ -584,13 +652,19 @@ std::vector<struct nfsfh*> CNfsContext::GetDueKeepAlives(
 }
 
 //reset timeouts on read
-void CNfsContext::resetKeepAlive(struct nfsfh* pFileHandle)
+void CNfsContext::resetKeepAlive(
+    struct nfsfh* pFileHandle,
+    std::optional<std::chrono::time_point<std::chrono::steady_clock>> answeredAt,
+    std::chrono::time_point<std::chrono::steady_clock> now)
 {
   std::unique_lock lock(m_stateLock);
   //refresh last access time of the context aswell
-  m_lastUsed = std::chrono::steady_clock::now();
+  m_lastUsed = now;
+  if (answeredAt)
+    m_lastRead = std::max(m_lastRead, *answeredAt);
   //adds new keys - refreshes existing ones
-  m_keepAliveTimeouts[pFileHandle] = m_lastUsed + KEEP_ALIVE_TIMEOUT;
+  m_keepAliveTimeouts[pFileHandle] =
+      m_lastUsed + (answeredAt ? KEEP_ALIVE_TIMEOUT : KEEP_ALIVE_RETRY_TIME);
 }
 
 //remove file handle from keep alive list on file close
@@ -712,6 +786,11 @@ void CNfsConnection::RetireContext(const CNfsContext& context)
   m_pool.Retire(context);
 }
 
+void CNfsConnection::RetireAllContexts()
+{
+  m_pool.RetireAll();
+}
+
 void CNfsConnection::Deinit()
 {
   m_pool.RetireAll();
@@ -758,10 +837,9 @@ void CNfsConnection::CheckIfIdle()
 //by blindly doing a read 32bytes - seek back to where
 //we were before
 // called with the context lock held
-void CNfsConnection::keepAlive(CNfsContext& context, struct nfsfh* _pFileHandle)
+bool CNfsConnection::keepAlive(CNfsContext& context, struct nfsfh* _pFileHandle)
 {
   uint64_t offset = 0;
-  char buffer[32];
   struct nfs_context* pContext = context.GetNfsContext();
 
   CLog::LogF(LOGDEBUG, "sending keep alive after {}s.",
@@ -770,22 +848,35 @@ void CNfsConnection::keepAlive(CNfsContext& context, struct nfsfh* _pFileHandle)
   nfs_lseek(pContext, _pFileHandle, 0, SEEK_CUR, &offset);
 
   // Bounded, as it holds the context: closing the file, to stop playback or exit, waits for it.
+#ifdef LIBNFS_API_V2
+  const auto read = [&]
+  {
+    return CallWithLimit(pContext, std::chrono::milliseconds(KEEP_ALIVE_READ_TIMEOUT_MS),
+                         [&](LimitedCall* call)
+                         {
+                           return nfs_pread_async(pContext, _pFileHandle, call->buffer.data(),
+                                                  call->buffer.size(), offset, OnLimitedCall, call);
+                         });
+  };
+  int bytes = read();
+  if (bytes == -ETIMEDOUT && context.Reconnect())
+    bytes = read();
+#else
+  char buffer[32];
   const int timeout = nfs_get_timeout(pContext);
   nfs_set_timeout(pContext, timeout > 0 ? std::min(timeout, KEEP_ALIVE_READ_TIMEOUT_MS)
                                         : KEEP_ALIVE_READ_TIMEOUT_MS);
-#ifdef LIBNFS_API_V2
-  int bytes = nfs_read(pContext, _pFileHandle, buffer, sizeof(buffer));
-#else
   int bytes = nfs_read(pContext, _pFileHandle, sizeof(buffer), buffer);
-#endif
   nfs_set_timeout(pContext, timeout);
+#endif
   if (bytes < 0)
   {
     CLog::LogF(LOGERROR, "nfs_read - Error ({}, {})", bytes, nfs_get_error(pContext));
-    return;
+    return false;
   }
 
   nfs_lseek(pContext, _pFileHandle, offset, SEEK_SET, &offset);
+  return true;
 }
 
 int CNfsConnection::stat(const CURL& url, nfs_stat_64* statbuff)
@@ -924,7 +1015,7 @@ bool CNFSFile::Open(const CURL& url)
               nfs_get_error(m_context->GetNfsContext()));
 
     lock.unlock();
-    gNfsConnection.RetireContext(*m_context);
+    gNfsConnection.RetireAllContexts();
     m_context = gNfsConnection.GetContext(url, filename);
     if (!m_context)
       return false;
@@ -1023,7 +1114,7 @@ ssize_t CNFSFile::Read(void *lpBuf, size_t uiBufSize)
   if (uiBufSize > SSIZE_MAX)
     uiBufSize = SSIZE_MAX;
 
-  ssize_t numberOfBytesRead = 0;
+  ssize_t numberOfBytesRead = -ETIMEDOUT;
 
   if (m_pFileHandle == NULL || !m_context)
     return -1;
@@ -1035,28 +1126,51 @@ ssize_t CNFSFile::Read(void *lpBuf, size_t uiBufSize)
   if (!m_readAhead.empty() &&
       m_readAhead.front()->offset + m_readAhead.front()->consumed != position)
     DiscardReadAhead();
+  // taken after the wait for reads that are no longer wanted, which could use up a short timeout
+  // before this read is sent
+  const auto start = std::chrono::steady_clock::now();
 
   // Read-ahead starts at the second whole chunk read in a row, as the file cache and CFile's stream
   // buffer read, not for one chunk read before a seek or close, as by a tag reader. It stops at the
   // size the file had when it was opened, which a growing file passes.
-  const bool wholeChunk = uiBufSize >= m_context->GetMaxReadChunkSize();
+  const uint64_t chunkSize = m_context->GetMaxReadChunkSize(); // 0 if the setting is
+  const bool wholeChunk = chunkSize > 0 && uiBufSize >= chunkSize;
   if (m_readAhead.empty() && wholeChunk && m_wholeChunkEnd == position &&
       position < static_cast<uint64_t>(m_fileSize))
     FillReadAhead(position);
 
-  if (!m_readAhead.empty())
-    numberOfBytesRead = ReadFromReadAhead(position, lpBuf, uiBufSize);
-  else
+  const bool readAhead = !m_readAhead.empty();
+  std::optional<std::chrono::steady_clock::time_point> answeredAt;
+  if (readAhead)
+    numberOfBytesRead = ReadFromReadAhead(position, lpBuf, uiBufSize, answeredAt);
+
+  // libnfs before 6.0 fails a read in flight that isn't serviced within the timeout, as while
+  // playback is paused, where a new read succeeds
+  if (!readAhead || numberOfBytesRead < 0)
   {
+    // The wait for reads in flight counts towards the timeout, so that a server that doesn't answer
+    // holds the reader for it once.
+    const int timeout = nfs_get_timeout(m_context->GetNfsContext());
+    const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start);
+    if (timeout <= 0 || waited.count() < timeout)
+    {
+      if (timeout > 0)
+        nfs_set_timeout(m_context->GetNfsContext(), timeout - static_cast<int>(waited.count()));
 #ifdef LIBNFS_API_V2
-    numberOfBytesRead = nfs_read(m_context->GetNfsContext(), m_pFileHandle, lpBuf, uiBufSize);
+      numberOfBytesRead = nfs_read(m_context->GetNfsContext(), m_pFileHandle, lpBuf, uiBufSize);
 #else
-    numberOfBytesRead =
-        nfs_read(m_context->GetNfsContext(), m_pFileHandle, uiBufSize, (char*)lpBuf);
+      numberOfBytesRead =
+          nfs_read(m_context->GetNfsContext(), m_pFileHandle, uiBufSize, (char*)lpBuf);
 #endif
+      nfs_set_timeout(m_context->GetNfsContext(), timeout);
+      if (numberOfBytesRead >= 0)
+        answeredAt = std::chrono::steady_clock::now();
+    }
   }
 
-  m_context->resetKeepAlive(m_pFileHandle); //triggers keep alive timer reset for this filehandle
+  //triggers keep alive timer reset for this filehandle
+  m_context->resetKeepAlive(m_pFileHandle, answeredAt);
 
   //something went wrong ...
   if (numberOfBytesRead < 0)
@@ -1073,7 +1187,7 @@ ssize_t CNFSFile::Read(void *lpBuf, size_t uiBufSize)
 
 void CNFSFile::FillReadAhead(uint64_t position)
 {
-  const uint64_t chunkSize = m_context->GetMaxReadChunkSize();
+  const uint64_t chunkSize = m_readAheadSize.value_or(m_context->GetMaxReadChunkSize());
   const size_t maxReads = static_cast<size_t>(std::max<uint64_t>(2, READ_AHEAD_BYTES / chunkSize));
   uint64_t offset = m_readAhead.empty()
                         ? position
@@ -1083,6 +1197,7 @@ void CNFSFile::FillReadAhead(uint64_t position)
   {
     auto slot = std::make_unique<ReadAheadSlot>();
     slot->offset = offset;
+    slot->sent = std::chrono::steady_clock::now();
     slot->buffer.resize(
         static_cast<size_t>(std::min(chunkSize, static_cast<uint64_t>(m_fileSize) - offset)));
 #ifdef LIBNFS_API_V2
@@ -1099,7 +1214,11 @@ void CNFSFile::FillReadAhead(uint64_t position)
   }
 }
 
-ssize_t CNFSFile::ReadFromReadAhead(uint64_t position, void* lpBuf, size_t uiBufSize)
+ssize_t CNFSFile::ReadFromReadAhead(
+    uint64_t position,
+    void* lpBuf,
+    size_t uiBufSize,
+    std::optional<std::chrono::steady_clock::time_point>& answeredAt)
 {
   struct nfs_context* nfs = m_context->GetNfsContext();
   size_t copied = 0;
@@ -1129,11 +1248,17 @@ ssize_t CNFSFile::ReadFromReadAhead(uint64_t position, void* lpBuf, size_t uiBuf
     std::memcpy(static_cast<char*>(lpBuf) + copied, slot.buffer.data() + slot.consumed, bytes);
     slot.consumed += bytes;
     copied += bytes;
+    // the answer can have arrived long ago, as before a pause in which the connection was lost
+    answeredAt = slot.sent;
 
     if (slot.consumed == static_cast<size_t>(slot.result))
     {
       // the reads after a short one don't follow on from it
       const bool shortRead = slot.consumed < slot.buffer.size();
+      // libnfs before 6.0 doesn't ask an NFSv4 server how much it gives for one read
+      if (shortRead && slot.consumed >= MIN_READ_AHEAD_SIZE &&
+          position + copied < static_cast<uint64_t>(m_fileSize))
+        m_readAheadSize = slot.consumed;
       m_readAhead.pop_front();
       if (shortRead)
       {
@@ -1155,21 +1280,20 @@ void CNFSFile::DiscardReadAhead()
     return;
 
   // libnfs writes a read's data until its callback has run
-  if (!ServiceUntil(m_context->GetNfsContext(),
-                    [this]
-                    {
-                      return std::ranges::all_of(m_readAhead,
-                                                 [](const auto& slot) { return slot->done; });
-                    }))
+  if (!ServiceUntil(
+          m_context->GetNfsContext(), [this]
+          { return std::ranges::all_of(m_readAhead, [](const auto& slot) { return slot->done; }); },
+          std::chrono::steady_clock::now() + DISCARD_TIMEOUT))
   {
-    // libnfs runs their callbacks when it fails them or destroys the context
+    // libnfs runs their callbacks when they are answered, or when it fails them or destroys the
+    // context
     for (auto& slot : m_readAhead)
     {
       if (!slot->done)
       {
-        slot->abandoned = true;
+        ++*m_readsLeftToLibnfs;
+        slot->leftToLibnfs = m_readsLeftToLibnfs;
         slot.release();
-        m_readsLeftToLibnfs = true;
       }
     }
   }
@@ -1182,8 +1306,9 @@ void CNFSFile::OnReadAhead(int err,
                            void* privateData)
 {
   auto* slot = static_cast<ReadAheadSlot*>(privateData);
-  if (slot->abandoned)
+  if (slot->leftToLibnfs)
   {
+    --*slot->leftToLibnfs;
     delete slot;
     return;
   }
@@ -1252,10 +1377,20 @@ void CNFSFile::Close()
     m_context->removeFromKeepAliveList(m_pFileHandle);
 #ifndef LIBNFS_API_V2
     // before libnfs 6.0, the callback of a read uses the handle that nfs_close() frees, and a
-    // read left to libnfs on a failed connection can still be answered after a reconnect
-    if (m_readsLeftToLibnfs)
+    // read left to libnfs can still be answered, on a failed connection after a reconnect
+    if (*m_readsLeftToLibnfs > 0)
       CLog::Log(LOGWARNING, "CNFSFile::Close: reads in flight, leaving {} open",
                 m_url.GetFileName());
+    else
+#else
+    // stopping playback waits for this, over NFSv4 for the server
+    if (!m_openedForWrite)
+      ret = CallWithLimit(m_context->GetNfsContext(), DISCARD_TIMEOUT,
+                          [this](LimitedCall* call)
+                          {
+                            return nfs_close_async(m_context->GetNfsContext(), m_pFileHandle,
+                                                   OnLimitedCall, call);
+                          });
     else
 #endif
       ret = nfs_close(m_context->GetNfsContext(), m_pFileHandle);
@@ -1268,7 +1403,9 @@ void CNFSFile::Close()
     m_pFileHandle = NULL;
     m_fileSize = 0;
     m_wholeChunkEnd.reset();
-    m_readsLeftToLibnfs = false;
+    m_readAheadSize.reset();
+    m_openedForWrite = false;
+    m_readsLeftToLibnfs = std::make_shared<unsigned int>(0);
   }
   m_context.Reset();
 }
@@ -1418,7 +1555,7 @@ bool CNFSFile::OpenForWrite(const CURL& url, bool bOverWrite)
     lock.unlock();
     if (createLock.owns_lock())
       createLock.unlock();
-    gNfsConnection.RetireContext(*m_context);
+    gNfsConnection.RetireAllContexts();
     m_context = gNfsConnection.GetContext(url, filename);
     if (!m_context)
       return false;
@@ -1440,6 +1577,7 @@ bool CNFSFile::OpenForWrite(const CURL& url, bool bOverWrite)
   }
   lock.unlock();
   m_url=url;
+  m_openedForWrite = true;
 
   struct __stat64 tmpBuffer = {};
 

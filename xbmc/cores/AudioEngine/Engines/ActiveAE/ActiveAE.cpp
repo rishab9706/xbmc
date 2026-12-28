@@ -487,6 +487,14 @@ void CActiveAE::StateMachine(int signal, Protocol *port, Message *msg)
           }
           ConfigureLowLatency();
           return;
+        case CActiveAEControlProtocol::STREAMAMP:
+          par = reinterpret_cast<MsgStreamParameter*>(msg->data);
+          if (par->stream)
+          {
+            par->stream->m_limiter.SetAmplification(par->parameter.float_par);
+            par->stream->m_amplify = par->parameter.float_par;
+          }
+          return;
         default:
           break;
         }
@@ -861,13 +869,8 @@ void CActiveAE::StateMachine(int signal, Protocol *port, Message *msg)
           msg->Reply(CActiveAEControlProtocol::ACC);
           m_extTimeout = 0ms;
           return;
-        case CActiveAEControlProtocol::STREAMAMP:
-          MsgStreamParameter *par;
-          par = reinterpret_cast<MsgStreamParameter*>(msg->data);
-          par->stream->m_limiter.SetAmplification(par->parameter.float_par);
-          par->stream->m_amplify = par->parameter.float_par;
-          return;
         case CActiveAEControlProtocol::STREAMVOLUME:
+          MsgStreamParameter* par;
           par = reinterpret_cast<MsgStreamParameter*>(msg->data);
           par->stream->m_volume = par->parameter.float_par;
           return;
@@ -1129,6 +1132,11 @@ void CActiveAE::StateMachine(int signal, Protocol *port, Message *msg)
         case CActiveAEControlProtocol::TIMEOUT:
           ResampleSounds();
           ClearDiscardedBuffers();
+          if (!m_sinkFallback && m_stats.IsSinkFallback() && CAESinkFactory::HasSinks())
+          {
+            m_sinkFallback = true;
+            m_fallbackRetry.Set(ErrorRetryDelay(++m_extErrorRetries));
+          }
           if (m_sinkFallback && m_fallbackRetry.IsTimePast())
           {
             UnconfigureSink();
@@ -1175,6 +1183,11 @@ void CActiveAE::StateMachine(int signal, Protocol *port, Message *msg)
         switch (signal)
         {
         case CActiveAEControlProtocol::TIMEOUT:
+          if (!m_sinkFallback && m_stats.IsSinkFallback() && CAESinkFactory::HasSinks())
+          {
+            m_sinkFallback = true;
+            m_fallbackRetry.Set(ErrorRetryDelay(++m_extErrorRetries));
+          }
           if (m_sinkFallback && m_fallbackRetry.IsTimePast())
           {
             UnconfigureSink();
@@ -1635,15 +1648,10 @@ void CActiveAE::Configure(AEAudioFormat *desiredFmt)
   if (!CompareFormat(oldInternalFormat, m_internalFormat))
   {
     CServiceBroker::GetDataCacheCore().ResetAudioCache();
-    if (m_settings.guisoundmode == AE_SOUND_ALWAYS ||
-       (m_settings.guisoundmode == AE_SOUND_IDLE && m_streams.empty()) ||
-       m_aeGUISoundForce)
+    std::vector<CActiveAESound*>::iterator it;
+    for (it = m_sounds.begin(); it != m_sounds.end(); ++it)
     {
-      std::vector<CActiveAESound*>::iterator it;
-      for (it = m_sounds.begin(); it != m_sounds.end(); ++it)
-      {
-        (*it)->SetConverted(false);
-      }
+      (*it)->SetConverted(false);
     }
     m_sounds_playing.clear();
   }
@@ -2442,6 +2450,9 @@ bool CActiveAE::RunStages()
               nb_loops = out->pkt->nb_samples;
             }
 
+            if (nb_loops > 1)
+              (*it)->m_limiter.SetSamplerate(m_internalFormat.m_sampleRate);
+
             for(int i=0; i<nb_loops; i++)
             {
               if ((*it)->m_fadingSamples > 0)
@@ -2462,17 +2473,21 @@ bool CActiveAE::RunStages()
               if(nb_loops > 1)
                 volume *= (*it)->m_limiter.Run((float**)out->pkt->data, out->pkt->config.channels, i*nb_floats, out->pkt->planes > 1);
 
-              for(int j=0; j<out->pkt->planes; j++)
+              if (volume != 1.0f)
               {
-#if defined(HAVE_SSE) && defined(__SSE__)
-                CAEUtil::SSEMulArray((float*)out->pkt->data[j]+i*nb_floats, volume, nb_floats);
-#else
-                float* fbuffer = (float*) out->pkt->data[j]+i*nb_floats;
-                for (int k = 0; k < nb_floats; ++k)
+                for (int j = 0; j < out->pkt->planes; j++)
                 {
-                  fbuffer[k] *= volume;
-                }
+#if defined(HAVE_SSE) && defined(__SSE__)
+                  CAEUtil::SSEMulArray((float*)out->pkt->data[j] + i * nb_floats, volume,
+                                       nb_floats);
+#else
+                  float* fbuffer = (float*)out->pkt->data[j] + i * nb_floats;
+                  for (int k = 0; k < nb_floats; ++k)
+                  {
+                    fbuffer[k] *= volume;
+                  }
 #endif
+                }
               }
             }
           }
@@ -2508,6 +2523,9 @@ bool CActiveAE::RunStages()
               nb_floats = out->pkt->config.channels / out->pkt->planes;
               nb_loops = out->pkt->nb_samples;
             }
+
+            if (nb_loops > 1)
+              (*it)->m_limiter.SetSamplerate(m_internalFormat.m_sampleRate);
 
             for(int i=0; i<nb_loops; i++)
             {

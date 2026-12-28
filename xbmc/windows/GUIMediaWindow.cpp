@@ -73,7 +73,6 @@
 #include "utils/StringUtils.h"
 #include "utils/URIUtils.h"
 #include "utils/Variant.h"
-#include "utils/XBMCTinyXML.h"
 #include "utils/log.h"
 #include "view/GUIViewState.h"
 
@@ -82,14 +81,14 @@
 #include <optional>
 #include <utility>
 
+#include <tinyxml2.h>
+
 #define CONTROL_BTNVIEWASICONS       2
 #define CONTROL_BTNSORTBY            3
 #define CONTROL_BTNSORTASC           4
 #define CONTROL_BTN_FILTER          19
 
 #define CONTROL_LABELFILES          12
-
-#define PLUGIN_REFRESH_DELAY 200
 
 using namespace ADDON;
 using namespace KODI;
@@ -117,7 +116,7 @@ CGUIMediaWindow::~CGUIMediaWindow()
   delete m_unfilteredItems;
 }
 
-bool CGUIMediaWindow::Load(TiXmlElement *pRootElement)
+bool CGUIMediaWindow::Load(const tinyxml2::XMLElement* pRootElement)
 {
   bool retVal = CGUIWindow::Load(pRootElement);
 
@@ -127,10 +126,10 @@ bool CGUIMediaWindow::Load(TiXmlElement *pRootElement)
   // configure our view control
   m_viewControl.Reset();
   m_viewControl.SetParentWindow(GetID());
-  TiXmlElement *element = pRootElement->FirstChildElement("views");
+  const tinyxml2::XMLElement* element = pRootElement->FirstChildElement("views");
   if (element && element->FirstChild())
   { // format is <views>50,29,51,95</views>
-    const std::string &allViews = element->FirstChild()->ValueStr();
+    const std::string allViews = element->FirstChild()->Value();
     std::vector<std::string> views = StringUtils::Split(allViews, ",");
     for (std::vector<std::string>::const_iterator i = views.begin(); i != views.end(); ++i)
     {
@@ -583,20 +582,21 @@ bool CGUIMediaWindow::OnMessage(CGUIMessage& message)
         if (message.GetParam1() != message.GetParam2() || replacing)
           m_startDirectory = returning ? dir : GetRootPath();
       }
-      if (message.GetParam2() == PLUGIN_REFRESH_DELAY)
-      {
-        Refresh();
-        SetInitialVisibility();
-        RestoreControlStates();
-        SetInitialVisibility();
-        return true;
-      }
 
       // Prevent the default CGUIWindow::OnMessage handler from running
       // (which would call OnInitWindow -> Update -> GetDirectory) when the
       // application is already shutting down.
       if (g_application.IsStopping())
         return true;
+    }
+    break;
+    case GUI_MSG_PLUGIN_REFRESH:
+    {
+      Refresh();
+      SetInitialVisibility();
+      RestoreControlStates();
+      SetInitialVisibility();
+      return true;
     }
     break;
   }
@@ -1750,7 +1750,7 @@ void CGUIMediaWindow::OnDeleteItem(int iItem)
       return;
   }
 
-  if (!CFileUtils::DeleteItemWithConfirm(item))
+  if (!CUtil::SupportsDeleteAndRename(item->GetPath()) || !CFileUtils::DeleteItemWithConfirm(item))
     return;
 
   Refresh(true);
@@ -1796,7 +1796,7 @@ void CGUIMediaWindow::OnInitWindow()
   }
   else
   {
-    CGUIMessage msg(GUI_MSG_WINDOW_INIT, 0, 0, WINDOW_INVALID, PLUGIN_REFRESH_DELAY);
+    CGUIMessage msg(GUI_MSG_PLUGIN_REFRESH, 0, 0);
     CServiceBroker::GetGUI()->GetWindowManager().SendThreadMessage(msg, GetID());
   }
 

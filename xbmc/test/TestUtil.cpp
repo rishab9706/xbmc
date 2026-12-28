@@ -30,14 +30,20 @@
 #include "video/VideoManagerTypes.h"
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest-param-test.h>
 #include <gtest/gtest.h>
+
+#ifdef TARGET_POSIX
+#include <unistd.h>
+#endif
 
 using ::testing::Test;
 using ::testing::ValuesIn;
@@ -73,6 +79,36 @@ TEST(TestUtil, IsInPlaylistsFolderFollowsThePlaylistsSetting)
   EXPECT_FALSE(
       CUtil::IsInPlaylistsFolder("special://profile/playlists/video/a.m3u", MediaSection::VIDEO));
   EXPECT_FALSE(CUtil::IsInPlaylistsFolder("special://temp/lists/video/a.m3u", MediaSection::FILES));
+}
+
+TEST(TestUtil, SupportsDeleteAndRename)
+{
+  EXPECT_TRUE(CUtil::SupportsDeleteAndRename("/movies/Film.mkv"));
+  EXPECT_TRUE(CUtil::SupportsDeleteAndRename("smb://nas/movies/Film/"));
+  EXPECT_FALSE(CUtil::SupportsDeleteAndRename("http://nas/movies/Film.mkv"));
+
+  // An item without a file, such as a tag
+  EXPECT_FALSE(CUtil::SupportsDeleteAndRename(""));
+
+  // An archive or a disc image, but not what is in it
+  EXPECT_TRUE(CUtil::SupportsDeleteAndRename("/movies/Film.zip"));
+  EXPECT_TRUE(CUtil::SupportsDeleteAndRename("/movies/Film.iso"));
+  EXPECT_TRUE(CUtil::SupportsDeleteAndRename("stack:///movies/A.avi , /movies/B.avi"));
+  EXPECT_TRUE(CUtil::SupportsDeleteAndRename(
+      "multipath://%2fmovies%2f/zip%3a%2f%2f%252fmovies%252fA.zip%2f/"));
+  for (const std::string path :
+       {"zip://%2fmovies%2fFilm.zip/Film.avi", "zip://%2fmovies%2fFilm.zip/",
+        "rar://smb%3a%2f%2fnas%2fmovies%2fFilm.rar/Film.avi",
+        "archive://%2fmovies%2fFilm.7z/Film.avi", "apk://%2fapps%2fA.apk/assets/a.png",
+        "xbt://%2fskin%2fTextures.xbt/a.png", "udf://%2fmovies%2fFilm.iso/BDMV/",
+        "bluray://udf%3a%2f%2f%252fmovies%252fFilm.iso%2f/BDMV/PLAYLIST/00800.mpls",
+        "stack:///movies/A.avi , zip://%2fmovies%2fB.zip/B.avi",
+        "multipath://zip%3a%2f%2f%252fmovies%252fA.zip%2f/zip%3a%2f%2f%252fmovies%252fB.zip%2f/"})
+  {
+    EXPECT_FALSE(CUtil::SupportsDeleteAndRename(path)) << path;
+    // The export writes files beside an archive or image
+    EXPECT_TRUE(CUtil::SupportsWriteFileOperations(path)) << path;
+  }
 }
 
 TEST(TestUtil, MakeLegalPath)
@@ -2157,3 +2193,71 @@ TEST_F(TestVersionAudioUsingAll, AnExtraThatIsAWholeDiscHasAllTheAudioBesideIt)
   tracks.insert(tracks.begin(), URIUtils::GetBlurayPlaylistPath(iso, 805));
   EXPECT_EQ(tracks, ExtrasVideoAndAudio(iso, Extra(iso)));
 }
+
+#if (defined(TARGET_LINUX) && !defined(TARGET_ANDROID)) || defined(TARGET_FREEBSD) || \
+    defined(TARGET_DARWIN_OSX)
+namespace
+{
+void RunCommand(const std::vector<std::string>& args,
+                bool waitExit,
+                bool& success,
+                bool& returnedInChild)
+{
+  static int markerCount{0};
+  const std::filesystem::path marker{
+      std::filesystem::temp_directory_path() /
+      ("kodi-test-command-" + std::to_string(getpid()) + "-" + std::to_string(markerCount++))};
+
+  std::filesystem::remove(marker);
+  const pid_t caller{getpid()};
+  success = CUtil::Command(args, waitExit);
+  if (getpid() != caller)
+  {
+    // A child that returned must not run the tests that follow
+    const std::ofstream markerFile{marker};
+    _exit(markerFile.good() ? 0 : 1);
+  }
+
+  if (waitExit)
+    returnedInChild = std::filesystem::exists(marker);
+  else
+  {
+    // Without waiting the command is a grandchild that is never reaped
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    do
+    {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      returnedInChild = std::filesystem::exists(marker);
+    } while (!returnedInChild && std::chrono::steady_clock::now() < deadline);
+  }
+  std::filesystem::remove(marker);
+}
+} // namespace
+
+TEST(TestUtil, ACommandThatCannotBeExecutedReturnsOnlyInTheCaller)
+{
+  const std::vector<std::string> args{"/nonexistent/kodi-test-command"};
+  bool success{true};
+  bool returnedInChild{true};
+
+  ASSERT_NO_FATAL_FAILURE(RunCommand(args, true, success, returnedInChild));
+  EXPECT_FALSE(success);
+  EXPECT_FALSE(returnedInChild);
+
+  ASSERT_NO_FATAL_FAILURE(RunCommand(args, false, success, returnedInChild));
+  EXPECT_FALSE(returnedInChild);
+}
+
+TEST(TestUtil, ACommandWithoutArgumentsReturnsOnlyInTheCaller)
+{
+  bool success{true};
+  bool returnedInChild{true};
+
+  ASSERT_NO_FATAL_FAILURE(RunCommand({}, true, success, returnedInChild));
+  EXPECT_FALSE(success);
+  EXPECT_FALSE(returnedInChild);
+
+  ASSERT_NO_FATAL_FAILURE(RunCommand({}, false, success, returnedInChild));
+  EXPECT_FALSE(returnedInChild);
+}
+#endif

@@ -807,6 +807,9 @@ void CGUIWindowSlideShow::Process(unsigned int currentTime, CDirtyRegionList &re
     m_iZoomFactor = 1;
     m_fZoom = 1.0f;
     m_fRotate = 0.0f;
+
+    // The next frame loads the picture if it isn't loaded yet
+    MarkDirtyRegion();
   }
 
   if (bPlayVideo)
@@ -1340,10 +1343,13 @@ bool CGUIWindowSlideShow::OnMessage(CGUIMessage& message)
           EndMotion();
           break;
         }
-        if (m_bPlayingVideo && !m_openingVideo)
+        // While a player is running, the end is that of what it has replaced
+        if (m_bPlayingVideo && !m_openingVideo &&
+            !CServiceBroker::GetAppComponents().GetComponent<CApplicationPlayer>()->IsPlaying())
         {
           m_bPlayingVideo = false;
           m_iVideoSlide = -1;
+          MarkDirtyRegion();
           if (m_bSlideShow)
           {
             m_bPause = false;
@@ -1370,10 +1376,12 @@ bool CGUIWindowSlideShow::OnMessage(CGUIMessage& message)
           EndMotion();
           break;
         }
-        // While a player is running, the error is a late one from a video already left behind
+        // While a player is running, the error is a late one from a video already left behind. If
+        // the video still waits for the last player to close, it is that player's.
         if (m_bPlayingVideo && !m_openingVideo && m_iVideoSlide >= 0 &&
             m_iVideoSlide < static_cast<int>(m_slides.size()) &&
-            !CServiceBroker::GetAppComponents().GetComponent<CApplicationPlayer>()->IsPlaying())
+            !CServiceBroker::GetAppComponents().GetComponent<CApplicationPlayer>()->IsPlaying() &&
+            !CServiceBroker::GetAppComponents().GetComponent<CApplicationPlayer>()->HasNextItem())
         {
           // What was started over the video can fail before this window is told of its start
           if (IsOtherCurrentItem(m_slides))
@@ -1385,6 +1393,7 @@ bool CGUIWindowSlideShow::OnMessage(CGUIMessage& message)
           CLog::Log(LOGINFO, "set video {} unplayable", m_slides.at(m_iVideoSlide)->GetPath());
           m_slides.at(m_iVideoSlide)->SetProperty("unplayable", true);
           m_bPlayingVideo = false;
+          MarkDirtyRegion();
         }
         break;
   }
@@ -1502,6 +1511,7 @@ bool CGUIWindowSlideShow::PlayVideo()
   {
     CLog::Log(LOGINFO, "set video {} unplayable", item->GetPath());
     item->SetProperty("unplayable", true);
+    MarkDirtyRegion();
   }
   // m_iVideoSlide stays set, so the video isn't retried while it's showing
   if (isLatest && !m_bPlayingMotion)
@@ -1778,7 +1788,7 @@ void CGUIWindowSlideShow::RunSlideShow(const std::string& strPath,
   // stop any video
   const auto& components = CServiceBroker::GetAppComponents();
   const auto appPlayer = components.GetComponent<CApplicationPlayer>();
-  if (appPlayer->IsPlayingVideo())
+  if (appPlayer->IsPlayingVideo() || appPlayer->HasNextVideo())
     g_application.StopPlaying();
 
   // It plays again as the slideshow is started, as does one that was stopped before

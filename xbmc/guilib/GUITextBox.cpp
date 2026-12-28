@@ -18,7 +18,7 @@
 
 #include <algorithm>
 
-#include <tinyxml.h>
+#include <tinyxml2.h>
 
 using namespace KODI::GUILIB;
 
@@ -52,6 +52,7 @@ CGUITextBox::CGUITextBox(const CGUITextBox& from)
   : CGUIControl(from), CGUITextLayout(from), m_autoScrollCondition(from.m_autoScrollCondition)
 {
   m_pageControl = from.m_pageControl;
+  m_resetOnLoad = from.m_resetOnLoad;
   m_scrollTime = from.m_scrollTime;
   m_autoScrollTime = from.m_autoScrollTime;
   m_autoScrollDelay = from.m_autoScrollDelay;
@@ -363,18 +364,19 @@ void CGUITextBox::ScrollToOffset(int offset, bool autoScroll)
   m_offset = offset;
 }
 
-void CGUITextBox::SetAutoScrolling(const TiXmlNode *node)
+void CGUITextBox::SetAutoScrolling(const tinyxml2::XMLNode* node)
 {
   if (!node) return;
-  const TiXmlElement *scroll = node->FirstChildElement("autoscroll");
+  const tinyxml2::XMLElement* scroll = node->FirstChildElement("autoscroll");
   if (scroll)
   {
-    scroll->Attribute("delay", &m_autoScrollDelay);
-    scroll->Attribute("time", &m_autoScrollTime);
+    scroll->QueryIntAttribute("delay", &m_autoScrollDelay);
+    scroll->QueryIntAttribute("time", &m_autoScrollTime);
     if (scroll->FirstChild())
-      m_autoScrollCondition = CServiceBroker::GetGUI()->GetInfoManager().Register(scroll->FirstChild()->ValueStr(), GetParentID());
+      m_autoScrollCondition = CServiceBroker::GetGUI()->GetInfoManager().Register(
+          scroll->FirstChild()->Value(), GetParentID());
     int repeatTime;
-    if (scroll->Attribute("repeat", &repeatTime))
+    if (scroll->QueryIntAttribute("repeat", &repeatTime) == tinyxml2::XML_SUCCESS)
       m_autoScrollRepeatAnim = new CAnimation(CAnimation::CreateFader(100, 0, repeatTime, 1000));
   }
 }
@@ -451,6 +453,20 @@ bool CGUITextBox::GetCondition(int condition, int data) const
 std::string CGUITextBox::GetDescription() const
 {
   return GetText();
+}
+
+void CGUITextBox::QueueAnimation(ANIMATION_TYPE animType)
+{
+  CGUIControl::QueueAnimation(animType);
+  // Window-open is queued once per opening, after visibility and focus initialization.
+  if (animType != ANIM_TYPE_WINDOW_OPEN || !m_resetOnLoad)
+    return;
+
+  m_offset = 0;
+  m_scrollOffset = 0;
+  m_scrollSpeed = 0;
+  m_lastRenderTime = 0;
+  ResetAutoScrolling();
 }
 
 void CGUITextBox::UpdateVisibility(const CGUIListItem *item)

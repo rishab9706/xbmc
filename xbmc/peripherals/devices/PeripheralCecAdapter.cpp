@@ -9,6 +9,7 @@
 #include "PeripheralCecAdapter.h"
 
 #include "ServiceBroker.h"
+#include "application/Application.h"
 #include "application/ApplicationComponents.h"
 #include "application/ApplicationEnums.h"
 #include "application/ApplicationPlayer.h"
@@ -760,6 +761,13 @@ void CPeripheralCecAdapter::OnTvStandby(void)
       const auto appPlayer = components.GetComponent<CApplicationPlayer>();
       if (appPlayer->IsPlaying())
         CServiceBroker::GetAppMessenger()->PostMsg(TMSG_MEDIA_STOP);
+      else
+      {
+        // Only the application's thread can tell whether a file waits to be played
+        static KODI::MESSAGING::ThreadMessageCallback stopWaiting{
+            [](void*) { g_application.StopPlaying(); }, nullptr};
+        CServiceBroker::GetAppMessenger()->PostMsg(TMSG_CALLBACK, -1, -1, &stopWaiting);
+      }
       break;
     }
     case LOCALISED_ID_IGNORE:
@@ -1427,26 +1435,28 @@ void CPeripheralCecAdapter::SetConfigurationFromLibCEC(const CEC::libcec_configu
   SetSettingVisible("connected_device", !bPAAutoDetected);
   SetSettingVisible("cec_hdmi_port", !bPAAutoDetected);
 
-  // set the connected device
+  // Only mirror these when the address was autodetected; otherwise they are the user's choice
   m_configuration.baseDevice = config.baseDevice;
-  bChanged |= SetSetting(
-      "connected_device",
-      config.baseDevice == CECDEVICE_AUDIOSYSTEM ? LOCALISED_ID_AVR : LOCALISED_ID_TV, false);
-
-  // set the HDMI port number
   m_configuration.iHDMIPort = config.iHDMIPort;
-  bChanged |= SetSetting("cec_hdmi_port", config.iHDMIPort, false);
+  if (bPAAutoDetected)
+  {
+    bChanged |= SetSetting(
+        "connected_device",
+        config.baseDevice == CECDEVICE_AUDIOSYSTEM ? LOCALISED_ID_AVR : LOCALISED_ID_TV, false);
+
+    if (config.iHDMIPort >= CEC_MIN_HDMI_PORTNUMBER && config.iHDMIPort <= CEC_MAX_HDMI_PORTNUMBER)
+      bChanged |= SetSetting("cec_hdmi_port", config.iHDMIPort, false);
+  }
 
   // set the physical address, when baseDevice or iHDMIPort are not set
-  std::string strPhysicalAddress("0");
   if (!bPAAutoDetected && (m_configuration.baseDevice == CECDEVICE_UNKNOWN ||
                            m_configuration.iHDMIPort < CEC_MIN_HDMI_PORTNUMBER ||
                            m_configuration.iHDMIPort > CEC_MAX_HDMI_PORTNUMBER))
   {
     m_configuration.iPhysicalAddress = config.iPhysicalAddress;
-    strPhysicalAddress = StringUtils::Format("{:x}", config.iPhysicalAddress);
+    bChanged |=
+        SetSetting("physical_address", StringUtils::Format("{:x}", config.iPhysicalAddress), false);
   }
-  bChanged |= SetSetting("physical_address", strPhysicalAddress, false);
 
   // set the devices to wake when starting
   m_configuration.wakeDevices = config.wakeDevices;
