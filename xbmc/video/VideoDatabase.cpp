@@ -1302,6 +1302,44 @@ int CVideoDatabase::GetMovieId(const std::string& strFilenameAndPath)
   return -1;
 }
 
+std::vector<std::pair<int, std::string>> CVideoDatabase::GetMoviesOfDiscStack(
+    const std::string& stackPath)
+{
+  std::vector<std::pair<int, std::string>> movies;
+  if (!m_pDB || !m_pDS || !CStackDirectory::HasDiscPart(stackPath))
+    return movies;
+
+  std::string path;
+  std::string fileName;
+  SplitPath(stackPath, path, fileName);
+  const int idPath{GetPathId(path)};
+  if (idPath < 0)
+    return movies;
+
+  try
+  {
+    m_pDS->query(PrepareSQL("SELECT movie.idMovie, files.strFileName FROM files "
+                            "JOIN videoversion ON videoversion.idFile = files.idFile "
+                            "JOIN movie ON movie.idMovie = videoversion.idMedia "
+                            "WHERE files.idPath = %i AND files.strFileName LIKE 'stack://%%' "
+                            "AND videoversion.media_type = '%s' AND videoversion.itemType = %i "
+                            "ORDER BY movie.idFile = files.idFile DESC",
+                            idPath, NameOf(MEDIA::TYPE::MOVIE).c_str(), VideoAssetType::VERSION));
+    for (; !m_pDS->eof(); m_pDS->next())
+    {
+      if (const std::string stack{m_pDS->fv(1).get_asString()};
+          CStackDirectory::IsSameDiscStack(stackPath, stack))
+        movies.emplace_back(m_pDS->fv(0).get_asInt(), stack);
+    }
+    m_pDS->close();
+  }
+  catch (...)
+  {
+    CLog::LogF(LOGERROR, "({}) failed", CURL::GetRedacted(stackPath));
+  }
+  return movies;
+}
+
 int CVideoDatabase::GetMovieIdInFolder(const std::string& folder, const std::string& excludedFolder)
 {
   if (!m_pDB || !m_pDS)
@@ -2179,7 +2217,7 @@ bool CVideoDatabase::LoadVideoInfo(const std::string& strFilenameAndPath, CVideo
     CVideoInfoTag owner;
     if (GetMovieInfo("", owner, asset.m_idMedia, -1, -1, VideoDbDetailsNone))
       return GetVideoAssetInfo(asset.m_idFile, asset.m_assetTypeId, asset.m_assetTypeName,
-                               VideoAssetType::EXTRA, owner, details);
+                               VideoAssetType::EXTRA, owner, details) == GetResult::Ok;
   }
 
   if (GetFileInfo(strFilenameAndPath, details))
@@ -2265,6 +2303,19 @@ bool CVideoDatabase::HasMusicVideoInfo(const std::string& strFilenameAndPath)
     CLog::LogF(LOGERROR, "({}) failed", strFilenameAndPath);
   }
   return false;
+}
+
+bool CVideoDatabase::DeleteDetailsForMovie(int idMovie)
+{
+  // What the delete_movie trigger deletes, other than the movie's file
+  for (const char* table : {"genre_link", "actor_link", "director_link", "studio_link",
+                            "country_link", "writer_link", "tag_link", "rating", "uniqueid", "art"})
+  {
+    if (!ExecuteQuery(PrepareSQL("DELETE FROM %s WHERE media_id = %i AND media_type = '%s'", table,
+                                 idMovie, NameOf(MEDIA::TYPE::MOVIE).c_str())))
+      return false;
+  }
+  return ExecuteQuery(PrepareSQL("DELETE FROM movielinktvshow WHERE idMovie = %i", idMovie));
 }
 
 void CVideoDatabase::DeleteDetailsForTvShow(int idTvShow)
@@ -14484,20 +14535,22 @@ int CVideoDatabase::AddVideoVersionType(const std::string& typeVideoVersion,
   return id;
 }
 
-void CVideoDatabase::GetVideoVersions(VideoDbContentType itemType,
+bool CVideoDatabase::GetVideoVersions(VideoDbContentType itemType,
                                       int dbId,
                                       CFileItemList& items,
                                       VideoAssetType videoAssetType)
 {
   if (!m_pDB || !m_pDS2)
-    return;
+    return false;
 
   MEDIA::TYPE mediaType;
 
   if (itemType == VideoDbContentType::MOVIES)
     mediaType = MEDIA::TYPE::MOVIE;
   else
-    return;
+    return false;
+
+  bool allRead{true};
 
   try
   {
@@ -14527,8 +14580,11 @@ void CVideoDatabase::GetVideoVersions(VideoDbContentType itemType,
     for (const auto& [name, id, idFile] : versions)
     {
       CVideoInfoTag infoTag;
-      if (GetVideoAssetInfo(idFile, id, name, videoAssetType, *videoItem.GetVideoInfoTag(),
-                            infoTag))
+      const GetResult result{GetVideoAssetInfo(idFile, id, name, videoAssetType,
+                                               *videoItem.GetVideoInfoTag(), infoTag)};
+      if (result == GetResult::Error)
+        allRead = false;
+      if (result == GetResult::Ok)
       {
         std::shared_ptr<CFileItem> item;
         CVideoDbUrl itemUrl;
@@ -14551,22 +14607,24 @@ void CVideoDatabase::GetVideoVersions(VideoDbContentType itemType,
         items.Add(item);
       }
     }
+    return allRead;
   }
   catch (...)
   {
     CLog::LogF(LOGERROR, "failed for ({}, {})", mediaType, dbId);
   }
+  return false;
 }
 
-bool CVideoDatabase::GetVideoAssetInfo(int idFile,
-                                       int idType,
-                                       const std::string& name,
-                                       VideoAssetType type,
-                                       const CVideoInfoTag& owner,
-                                       CVideoInfoTag& details)
+CVideoDatabase::GetResult CVideoDatabase::GetVideoAssetInfo(int idFile,
+                                                            int idType,
+                                                            const std::string& name,
+                                                            VideoAssetType type,
+                                                            const CVideoInfoTag& owner,
+                                                            CVideoInfoTag& details)
 {
-  if (!GetFileInfo("", details, idFile))
-    return false;
+  if (const GetResult result{TryGetFileInfo("", details, idFile)}; result != GetResult::Ok)
+    return result;
 
   details.SetMediaType(MEDIA::TYPE::VIDEO_VERSION);
   details.m_iDbId = idFile;
@@ -14577,7 +14635,7 @@ bool CVideoDatabase::GetVideoAssetInfo(int idFile,
 
   details.m_strPictureURL = owner.m_strPictureURL;
   details.m_fanart = owner.m_fanart;
-  return true;
+  return GetResult::Ok;
 }
 
 void CVideoDatabase::GetDefaultVideoVersion(VideoDbContentType itemType, int dbId, CFileItem& item)
